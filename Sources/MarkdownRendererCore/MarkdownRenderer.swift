@@ -115,7 +115,9 @@ public struct RenderedMarkdownDocument: Equatable, Sendable {
 }
 
 #if canImport(AppKit)
-public struct NativeRenderedMarkdownDocument {
+/// `attributedString` is built once and never mutated afterwards, so the
+/// document can be handed from the main thread to any other.
+public struct NativeRenderedMarkdownDocument: @unchecked Sendable {
     public let attributedString: NSAttributedString
     public let metadata: MarkdownRenderMetadata
     public let headings: [HeadingItem]
@@ -132,7 +134,18 @@ public struct NativeRenderedMarkdownDocument {
 }
 #endif
 
-public struct MarkdownRenderer {
+#if canImport(AppKit)
+/// The first half of a native render: everything that does not need AppKit.
+/// Build it off the main thread with `prepareNativeDocument`, then finish it
+/// on the main thread with `finishNativeDocument`.
+public struct PreparedNativeDocument: Sendable {
+    let rendered: RenderedMarkdownDocument
+    let nativeHTML: String
+    let tableSpacerMarker: String
+}
+#endif
+
+public struct MarkdownRenderer: Sendable {
     private static let searchableShadowElementID = "mdv-search-shadow"
     private static let mermaidOrigin = "https://cdn.jsdelivr.net"
     private static let mermaidModuleURL = "\(mermaidOrigin)/npm/mermaid@11.13.0/dist/mermaid.esm.min.mjs"
@@ -192,11 +205,29 @@ public struct MarkdownRenderer {
     }
 
 #if canImport(AppKit)
+    /// Renders on the calling thread, hopping to the main thread only for the
+    /// AppKit HTML import. Prefer `prepareNativeDocument` + `finishNativeDocument`
+    /// from UI code so the main thread only does the part that needs it.
     public func renderNativeDocument(
         markdown: String,
         title: String = "Markdown Preview",
         options: MarkdownRenderOptions = MarkdownRenderOptions()
     ) throws -> NativeRenderedMarkdownDocument {
+        let prepared = try prepareNativeDocument(markdown: markdown, title: title, options: options)
+        if Thread.isMainThread {
+            return try MainActor.assumeIsolated { try finishNativeDocument(prepared) }
+        }
+        return try DispatchQueue.main.sync {
+            try MainActor.assumeIsolated { try finishNativeDocument(prepared) }
+        }
+    }
+
+    /// Parses, sanitizes and highlights the document. Safe to call from any thread.
+    public func prepareNativeDocument(
+        markdown: String,
+        title: String = "Markdown Preview",
+        options: MarkdownRenderOptions = MarkdownRenderOptions()
+    ) throws -> PreparedNativeDocument {
         let rendered = try renderDocument(markdown: markdown, title: title, options: options)
         guard !rendered.requiresJavaScript else {
             throw MarkdownRenderError.requiresHTMLPresentation(
@@ -209,13 +240,31 @@ public struct MarkdownRenderer {
             in: stripSearchableShadow(from: rendered.html),
             marker: tableSpacerMarker
         )
-        let attributed = try makeAttributedString(fromHTML: nativeHTML)
+        return PreparedNativeDocument(
+            rendered: rendered,
+            nativeHTML: nativeHTML,
+            tableSpacerMarker: tableSpacerMarker
+        )
+    }
+
+    /// Converts a prepared document to an attributed string. AppKit's HTML
+    /// import must run on the main thread.
+    @MainActor
+    public func finishNativeDocument(_ prepared: PreparedNativeDocument) throws -> NativeRenderedMarkdownDocument {
+        let attributed = try NSAttributedString(
+            data: Data(prepared.nativeHTML.utf8),
+            options: [
+                .documentType: NSAttributedString.DocumentType.html,
+                .characterEncoding: String.Encoding.utf8.rawValue
+            ],
+            documentAttributes: nil
+        )
         let tableSpacedAttributed = addSpacingAfterNativeTables(
             in: attributed,
-            marker: tableSpacerMarker
+            marker: prepared.tableSpacerMarker
         )
         let initialHeadingOffsets = assignCharacterOffsets(
-            for: rendered.headings,
+            for: prepared.rendered.headings,
             in: tableSpacedAttributed.string
         )
         let spacedAttributed = addSpacingBeforeHeadings(
@@ -223,12 +272,12 @@ public struct MarkdownRenderer {
             headingOffsets: initialHeadingOffsets
         )
         let headingsWithOffsets = assignCharacterOffsets(
-            for: rendered.headings,
+            for: prepared.rendered.headings,
             in: spacedAttributed.string
         )
         return NativeRenderedMarkdownDocument(
             attributedString: spacedAttributed,
-            metadata: rendered.metadata,
+            metadata: prepared.rendered.metadata,
             headings: headingsWithOffsets
         )
     }
@@ -1099,26 +1148,6 @@ public struct MarkdownRenderer {
             with: "</table><span>\(marker)</span>",
             options: [.caseInsensitive]
         )
-    }
-
-    private func makeAttributedString(fromHTML html: String) throws -> NSAttributedString {
-        let options: [NSAttributedString.DocumentReadingOptionKey: Any] = [
-            .documentType: NSAttributedString.DocumentType.html,
-            .characterEncoding: String.Encoding.utf8.rawValue
-        ]
-        let make: () throws -> NSAttributedString = {
-            try NSAttributedString(
-                data: Data(html.utf8),
-                options: options,
-                documentAttributes: nil
-            )
-        }
-
-        if Thread.isMainThread {
-            return try make()
-        }
-
-        return try DispatchQueue.main.sync(execute: make)
     }
 
     private func addSpacingAfterNativeTables(

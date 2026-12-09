@@ -130,6 +130,13 @@ struct MarkdownDocumentView: View {
         )) {
             renderCurrentDocument()
         }
+        .onReceive(NotificationCenter.default.publisher(for: HeadingLinkRouter.didRequestHeading)) { notification in
+            guard let requestedURL = notification.object as? URL,
+                  requestedURL == fileURL?.standardizedFileURL else {
+                return
+            }
+            applyPendingHeadingLink()
+        }
         .toolbar {
             if !isReadingMode {
                 ToolbarItemGroup(placement: .automatic) {
@@ -615,6 +622,7 @@ struct MarkdownDocumentView: View {
             renderedNativeDocument = rendered
             renderedFallbackDocument = nil
             renderedErrorMessage = nil
+            applyPendingHeadingLink()
         } catch {
             do {
                 let fallback = try renderer.renderDocument(
@@ -625,6 +633,7 @@ struct MarkdownDocumentView: View {
                 renderedNativeDocument = nil
                 renderedFallbackDocument = fallback
                 renderedErrorMessage = nil
+                applyPendingHeadingLink()
             } catch {
                 renderedNativeDocument = nil
                 renderedFallbackDocument = nil
@@ -766,10 +775,25 @@ struct MarkdownDocumentView: View {
     }
 
     private func copyLinkToHeading(anchor: String) {
-        let path = fileURL?.path(percentEncoded: false) ?? ""
-        let output = "mdviewer://heading?file=\(path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")#\(anchor)"
+        // Clipboard previews have no file to link to: copy the in-document anchor instead.
+        let output = fileURL
+            .flatMap { HeadingLinkRouter.makeURL(fileURL: $0, anchor: anchor)?.absoluteString }
+            ?? "#\(anchor)"
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(output, forType: .string)
+    }
+
+    /// Scrolls to a heading requested through an `mdviewer://` link, once the
+    /// document has something rendered to scroll in.
+    private func applyPendingHeadingLink() {
+        guard
+            let fileURL,
+            renderedNativeDocument != nil || renderedFallbackDocument != nil,
+            let anchor = HeadingLinkRouter.shared.takePendingAnchor(for: fileURL)
+        else {
+            return
+        }
+        scrollTo(anchor: anchor)
     }
 
     private func adjustTypography(delta: Int) {

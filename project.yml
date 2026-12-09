@@ -35,6 +35,10 @@ targets:
       properties:
         CFBundleDisplayName: MDViewer
         LSApplicationCategoryType: public.app-category.productivity
+        CFBundleURLTypes:
+          - CFBundleURLName: com.newuni.mdviewer.heading-link
+            CFBundleURLSchemes:
+              - mdviewer
         CFBundleDocumentTypes:
           - CFBundleTypeName: Markdown Document
             CFBundleTypeRole: Viewer

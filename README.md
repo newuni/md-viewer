@@ -113,4 +113,4 @@ pluginkit -m -A -D -p com.apple.quicklook.preview | grep com.newuni.mdviewer.qui
 
 ## Roadmap
 
-See `ROADMAP.md`.
+See [roadmap.md](roadmap.md).

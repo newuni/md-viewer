@@ -60,7 +60,12 @@ jobs:
         run: ./scripts/generate_xcodeproj.sh
 
       - name: Build release app
+        env:
+          RELEASE_TAG: ${{ steps.release_tag.outputs.tag }}
         run: |
+          # v1.2.3-rc.1 -> 1.2.3: CFBundleShortVersionString only accepts numbers.
+          MARKETING_VERSION="$(echo "${RELEASE_TAG#v}" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+          echo "Building MDViewer ${MARKETING_VERSION} (build ${{ github.run_number }})"
           xcodebuild \
             -project MDViewer.xcodeproj \
             -scheme MDViewerApp \
@@ -68,7 +73,17 @@ jobs:
             -derivedDataPath build \
             -destination 'platform=macOS' \
             CODE_SIGNING_ALLOWED=NO \
+            MARKETING_VERSION="${MARKETING_VERSION}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             build
+
+      - name: Verify bundle version
+        env:
+          RELEASE_TAG: ${{ steps.release_tag.outputs.tag }}
+        run: |
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Build/Products/Release/MDViewer.app/Contents/Info.plist)"
+          echo "Bundle version: ${VERSION}"
+          [[ "${RELEASE_TAG#v}" == "${VERSION}"* ]]
 
       - name: Package app
         run: |

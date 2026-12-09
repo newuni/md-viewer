@@ -17,8 +17,7 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-markdown.git", from: "0.7.0"),
-        .package(url: "https://github.com/swiftlang/swift-testing.git", from: "6.2.3")
+        .package(url: "https://github.com/apple/swift-markdown.git", from: "0.8.0")
     ],
     targets: [
         .target(
@@ -33,10 +32,7 @@ let package = Package(
         ),
         .testTarget(
             name: "MarkdownRendererCoreTests",
-            dependencies: [
-                "MarkdownRendererCore",
-                .product(name: "Testing", package: "swift-testing")
-            ]
+            dependencies: ["MarkdownRendererCore"]
         )
     ]
 )

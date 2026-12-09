@@ -352,6 +352,88 @@ struct MarkdownRendererCoreTests {
     }
 
     @Test
+    func sanitizesUnquotedAndObfuscatedPayloads() throws {
+        let markdown = """
+        <img src=x onerror=alert(1)>
+
+        <svg/onload=alert(2)>
+
+        <a href="java\tscript:alert(3)">tab</a>
+
+        <a href="&#106;avascript&colon;alert(4)">entities</a>
+
+        <a href=" JAVASCRIPT:alert(5)">spaces</a>
+
+        <iframe src="https://example.com"></iframe>
+
+        <meta http-equiv="refresh" content="0;url=https://example.com">
+
+        <object data="data:text/html,evil"><p>fallback</p></object>
+
+        <svg><a><animate attributeName="href" values="javascript:alert(6)"/></a></svg>
+        """
+
+        let html = try renderer.render(markdown: markdown)
+        let body = html.components(separatedBy: "<body").last ?? html
+
+        #expect(!body.localizedCaseInsensitiveContains("onerror"))
+        #expect(!body.localizedCaseInsensitiveContains("onload"))
+        #expect(!body.localizedCaseInsensitiveContains("script:"))
+        #expect(!body.localizedCaseInsensitiveContains("<iframe"))
+        #expect(!body.localizedCaseInsensitiveContains("<meta"))
+        #expect(!body.localizedCaseInsensitiveContains("<object"))
+        #expect(!body.localizedCaseInsensitiveContains("<animate"))
+        #expect(body.contains("<p>fallback</p>"))
+        #expect(body.contains("<img src=\"x\">"))
+
+        // Like a browser, an unclosed iframe swallows the rest of the document.
+        let unclosed = HTMLSanitizer.sanitize("<p>before</p><iframe src=x><img src=x onerror=alert(1)>")
+        #expect(unclosed == "<p>before</p>")
+    }
+
+    @Test
+    func sanitizerFollowsBrowserCommentAndQuoteRules() throws {
+        let payloads = [
+            "<!--> <img src=x onerror=alert(1)> -->",
+            "<b a\"> <img src=x onerror=alert(1)> \"</b>",
+            "<p title='>'><img src=x onerror=alert(1)></p>",
+            "<script>alert(1)</script><p>after</p>",
+            "<SCRIPT >alert(1)</SCRIPT ><p>after</p>"
+        ]
+
+        for payload in payloads {
+            let sanitized = HTMLSanitizer.sanitize(payload)
+            #expect(!sanitized.localizedCaseInsensitiveContains("onerror"), "\(payload) -> \(sanitized)")
+            #expect(!sanitized.localizedCaseInsensitiveContains("alert(1)</script"), "\(payload) -> \(sanitized)")
+        }
+        #expect(HTMLSanitizer.sanitize("<script>alert(1)</script><p>after</p>") == "<p>after</p>")
+    }
+
+    @Test
+    func sanitizerKeepsSafeMarkupUntouched() throws {
+        let safe = #"<p class="note" data-x='1'>Hi <a href="https://example.com/?a=1&amp;b=2">link</a> <img src="data:image/png;base64,AAAA" alt=""> <input type="checkbox" disabled="" /></p><!-- note -->"#
+        #expect(HTMLSanitizer.sanitize(safe) == safe.replacingOccurrences(of: "<!-- note -->", with: ""))
+        #expect(HTMLSanitizer.sanitize("a < b and c > d") == "a < b and c > d")
+    }
+
+    @Test
+    func contentSecurityPolicyAllowsOnlyRendererScripts() throws {
+        let plain = try renderer.renderDocument(markdown: "# Plain")
+        #expect(!plain.requiresJavaScript)
+        #expect(plain.html.contains("http-equiv=\"Content-Security-Policy\""))
+        #expect(plain.html.contains("script-src 'none'"))
+
+        let diagram = try renderer.renderDocument(markdown: """
+        ```mermaid
+        graph TD; A-->B
+        ```
+        """)
+        #expect(diagram.requiresJavaScript)
+        let nonce = try #require(diagram.html.firstMatch(of: /nonce="([0-9A-F]+)"/)?.1)
+        #expect(diagram.html.contains("script-src 'nonce-\(nonce)' https://cdn.jsdelivr.net"))
+    }
+
+    @Test
     func autolinkExcludesTrailingParentheses() throws {
         let markdown = "See (https://example.com/path)."
 

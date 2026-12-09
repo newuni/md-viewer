@@ -299,6 +299,7 @@ struct MarkdownDocumentView: View {
                 } else if let renderedFallbackDocument {
                     HTMLWebView(
                         html: renderedFallbackDocument.html,
+                        allowsJavaScript: renderedFallbackDocument.requiresJavaScript,
                         searchRequest: fallbackSearchRequest,
                         scrollRequest: fallbackScrollRequest
                     ) { found in

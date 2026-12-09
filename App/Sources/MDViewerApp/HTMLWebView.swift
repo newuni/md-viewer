@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import WebKit
@@ -35,6 +36,8 @@ struct HTMLWebView: NSViewRepresentable {
     }
 
     let html: String
+    /// Page scripts run only when the document needs them (Mermaid diagrams).
+    var allowsJavaScript = false
     var searchRequest: SearchRequest?
     var scrollRequest: ScrollRequest?
     var onSearchResult: (Bool) -> Void = { _ in }
@@ -58,8 +61,9 @@ struct HTMLWebView: NSViewRepresentable {
         context.coordinator.onSearchResult = onSearchResult
         context.coordinator.onActiveHeadingChange = onActiveHeadingChange
 
-        if context.coordinator.lastHTML != html {
+        if context.coordinator.lastHTML != html || context.coordinator.allowsJavaScript != allowsJavaScript {
             context.coordinator.lastHTML = html
+            context.coordinator.allowsJavaScript = allowsJavaScript
             context.coordinator.isPageLoaded = false
             webView.loadHTMLString(html, baseURL: nil)
         }
@@ -73,6 +77,7 @@ struct HTMLWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
         var lastHTML = ""
+        var allowsJavaScript = false
         var isPageLoaded = false
         var lastSearchRequestID: UUID?
         var lastScrollRequestID: UUID?
@@ -84,6 +89,34 @@ struct HTMLWebView: NSViewRepresentable {
         init(onSearchResult: @escaping (Bool) -> Void, onActiveHeadingChange: @escaping (String?) -> Void) {
             self.onSearchResult = onSearchResult
             self.onActiveHeadingChange = onActiveHeadingChange
+        }
+
+        /// Keeps the viewer on the rendered document: in-page anchors scroll,
+        /// web and mail links open in the default app, anything else is blocked.
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            preferences: WKWebpagePreferences,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
+        ) {
+            preferences.allowsContentJavaScript = allowsJavaScript
+
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.cancel, preferences)
+                return
+            }
+
+            if url.scheme == "about" {
+                decisionHandler(.allow, preferences)
+                return
+            }
+
+            if navigationAction.navigationType == .linkActivated,
+               let scheme = url.scheme?.lowercased(),
+               ["http", "https", "mailto"].contains(scheme) {
+                NSWorkspace.shared.open(url)
+            }
+            decisionHandler(.cancel, preferences)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

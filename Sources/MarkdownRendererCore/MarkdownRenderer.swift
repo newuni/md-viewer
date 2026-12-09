@@ -24,7 +24,7 @@ public enum MarkdownRenderError: LocalizedError {
     }
 }
 
-public struct MarkdownRenderMetadata: Equatable {
+public struct MarkdownRenderMetadata: Equatable, Sendable {
     public let title: String
     public let description: String
     public let keywords: [String]
@@ -93,15 +93,24 @@ public struct HeadingItem: Equatable, Sendable {
     }
 }
 
-public struct RenderedMarkdownDocument: Equatable {
+public struct RenderedMarkdownDocument: Equatable, Sendable {
     public let html: String
     public let metadata: MarkdownRenderMetadata
     public let headings: [HeadingItem]
+    /// True when the page needs JavaScript to display correctly (Mermaid diagrams).
+    /// Viewers should keep JavaScript disabled otherwise.
+    public let requiresJavaScript: Bool
 
-    public init(html: String, metadata: MarkdownRenderMetadata, headings: [HeadingItem] = []) {
+    public init(
+        html: String,
+        metadata: MarkdownRenderMetadata,
+        headings: [HeadingItem] = [],
+        requiresJavaScript: Bool = false
+    ) {
         self.html = html
         self.metadata = metadata
         self.headings = headings
+        self.requiresJavaScript = requiresJavaScript
     }
 }
 
@@ -125,7 +134,8 @@ public struct NativeRenderedMarkdownDocument {
 
 public struct MarkdownRenderer {
     private static let searchableShadowElementID = "mdv-search-shadow"
-    private static let mermaidModuleURL = "https://cdn.jsdelivr.net/npm/mermaid@11.13.0/dist/mermaid.esm.min.mjs"
+    private static let mermaidOrigin = "https://cdn.jsdelivr.net"
+    private static let mermaidModuleURL = "\(mermaidOrigin)/npm/mermaid@11.13.0/dist/mermaid.esm.min.mjs"
 
     public init() {}
 
@@ -169,7 +179,8 @@ public struct MarkdownRenderer {
         return RenderedMarkdownDocument(
             html: finalHTML,
             metadata: metadata,
-            headings: anchored.headings
+            headings: anchored.headings,
+            requiresJavaScript: processedCodeBlocks.containsMermaid
         )
     }
 
@@ -187,7 +198,7 @@ public struct MarkdownRenderer {
         options: MarkdownRenderOptions = MarkdownRenderOptions()
     ) throws -> NativeRenderedMarkdownDocument {
         let rendered = try renderDocument(markdown: markdown, title: title, options: options)
-        guard !containsMermaid(in: rendered.html) else {
+        guard !rendered.requiresJavaScript else {
             throw MarkdownRenderError.requiresHTMLPresentation(
                 "Documents with Mermaid diagrams require HTML rendering."
             )
@@ -360,45 +371,7 @@ public struct MarkdownRenderer {
     }
 
     private func sanitize(html: String) -> String {
-        var sanitized = html
-
-        sanitized = sanitized.replacing(
-            pattern: #"<script\b[^>]*>[\s\S]*?</script>"#,
-            with: "",
-            options: [.caseInsensitive]
-        )
-
-        sanitized = sanitized.replacing(
-            pattern: #"<(iframe|object|embed)\b[^>]*>[\s\S]*?</\1>"#,
-            with: "",
-            options: [.caseInsensitive]
-        )
-
-        sanitized = sanitized.replacing(
-            pattern: #"\son\w+\s*=\s*\"[^\"]*\""#,
-            with: "",
-            options: [.caseInsensitive]
-        )
-
-        sanitized = sanitized.replacing(
-            pattern: #"\son\w+\s*=\s*'[^']*'"#,
-            with: "",
-            options: [.caseInsensitive]
-        )
-
-        sanitized = sanitized.replacing(
-            pattern: #"(href|src)\s*=\s*\"javascript:[^\"]*\""#,
-            with: "$1=\"#\"",
-            options: [.caseInsensitive]
-        )
-
-        sanitized = sanitized.replacing(
-            pattern: #"(href|src)\s*=\s*'javascript:[^']*'"#,
-            with: "$1='#'",
-            options: [.caseInsensitive]
-        )
-
-        return sanitized
+        HTMLSanitizer.sanitize(html)
     }
 
     private func addHeadingAnchors(html: String, collectTOC: Bool) -> (html: String, headings: [HeadingItem]) {
@@ -908,8 +881,13 @@ public struct MarkdownRenderer {
                     margin: 0 auto;
                 }
         """ : ""
+        // Only the renderer's own script may run: Markdown content cannot guess the nonce.
+        let scriptNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let contentSecurityPolicy = Self.contentSecurityPolicy(
+            scriptNonce: includesMermaid ? scriptNonce : nil
+        )
         let mermaidScript = includesMermaid ? """
-            <script type="module">
+            <script type="module" nonce="\(scriptNonce)">
                 import mermaid from "\(Self.mermaidModuleURL)";
 
                 const prefersDark = window.matchMedia('(prefers-color-scheme: dark)');
@@ -939,6 +917,7 @@ public struct MarkdownRenderer {
         <html lang="en">
         <head>
             <meta charset="utf-8">
+            <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy)">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>\(escapedTitle)</title>
             <meta name="description" content="\(escapedDescription)">
@@ -1051,6 +1030,26 @@ public struct MarkdownRenderer {
         """
     }
 
+    /// Blocks scripts, frames, plugins and form submissions from document content.
+    /// Images and media may still load from anywhere, as in any Markdown viewer.
+    static func contentSecurityPolicy(scriptNonce: String?) -> String {
+        let scriptSource = scriptNonce.map { "'nonce-\($0)' \(mermaidOrigin)" } ?? "'none'"
+        let connectSource = scriptNonce == nil ? "'none'" : mermaidOrigin
+        return [
+            "default-src 'none'",
+            "script-src \(scriptSource)",
+            "connect-src \(connectSource)",
+            "style-src 'unsafe-inline'",
+            "img-src * data: blob:",
+            "media-src * data: blob:",
+            "font-src data:",
+            "object-src 'none'",
+            "frame-src 'none'",
+            "base-uri 'none'",
+            "form-action 'none'"
+        ].joined(separator: "; ")
+    }
+
     private func paletteCSS(theme: MarkdownTheme) -> (light: String, dark: String) {
         switch theme {
         case .system:
@@ -1083,10 +1082,6 @@ public struct MarkdownRenderer {
             .replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\"", with: "&quot;")
             .replacingOccurrences(of: "'", with: "&#39;")
-    }
-
-    private func containsMermaid(in html: String) -> Bool {
-        html.contains("<pre class=\"mermaid\">")
     }
 
 #if canImport(AppKit)

@@ -24,7 +24,7 @@ public enum MarkdownRenderError: LocalizedError {
     }
 }
 
-public struct MarkdownRenderMetadata: Equatable {
+public struct MarkdownRenderMetadata: Equatable, Sendable {
     public let title: String
     public let description: String
     public let keywords: [String]
@@ -93,20 +93,31 @@ public struct HeadingItem: Equatable, Sendable {
     }
 }
 
-public struct RenderedMarkdownDocument: Equatable {
+public struct RenderedMarkdownDocument: Equatable, Sendable {
     public let html: String
     public let metadata: MarkdownRenderMetadata
     public let headings: [HeadingItem]
+    /// True when the page needs JavaScript to display correctly (Mermaid diagrams).
+    /// Viewers should keep JavaScript disabled otherwise.
+    public let requiresJavaScript: Bool
 
-    public init(html: String, metadata: MarkdownRenderMetadata, headings: [HeadingItem] = []) {
+    public init(
+        html: String,
+        metadata: MarkdownRenderMetadata,
+        headings: [HeadingItem] = [],
+        requiresJavaScript: Bool = false
+    ) {
         self.html = html
         self.metadata = metadata
         self.headings = headings
+        self.requiresJavaScript = requiresJavaScript
     }
 }
 
 #if canImport(AppKit)
-public struct NativeRenderedMarkdownDocument {
+/// `attributedString` is built once and never mutated afterwards, so the
+/// document can be handed from the main thread to any other.
+public struct NativeRenderedMarkdownDocument: @unchecked Sendable {
     public let attributedString: NSAttributedString
     public let metadata: MarkdownRenderMetadata
     public let headings: [HeadingItem]
@@ -123,9 +134,21 @@ public struct NativeRenderedMarkdownDocument {
 }
 #endif
 
-public struct MarkdownRenderer {
+#if canImport(AppKit)
+/// The first half of a native render: everything that does not need AppKit.
+/// Build it off the main thread with `prepareNativeDocument`, then finish it
+/// on the main thread with `finishNativeDocument`.
+public struct PreparedNativeDocument: Sendable {
+    let rendered: RenderedMarkdownDocument
+    let nativeHTML: String
+    let tableSpacerMarker: String
+}
+#endif
+
+public struct MarkdownRenderer: Sendable {
     private static let searchableShadowElementID = "mdv-search-shadow"
-    private static let mermaidModuleURL = "https://cdn.jsdelivr.net/npm/mermaid@11.13.0/dist/mermaid.esm.min.mjs"
+    private static let mermaidOrigin = "https://cdn.jsdelivr.net"
+    private static let mermaidModuleURL = "\(mermaidOrigin)/npm/mermaid@11.13.0/dist/mermaid.esm.min.mjs"
 
     public init() {}
 
@@ -169,7 +192,8 @@ public struct MarkdownRenderer {
         return RenderedMarkdownDocument(
             html: finalHTML,
             metadata: metadata,
-            headings: anchored.headings
+            headings: anchored.headings,
+            requiresJavaScript: processedCodeBlocks.containsMermaid
         )
     }
 
@@ -181,13 +205,31 @@ public struct MarkdownRenderer {
     }
 
 #if canImport(AppKit)
+    /// Renders on the calling thread, hopping to the main thread only for the
+    /// AppKit HTML import. Prefer `prepareNativeDocument` + `finishNativeDocument`
+    /// from UI code so the main thread only does the part that needs it.
     public func renderNativeDocument(
         markdown: String,
         title: String = "Markdown Preview",
         options: MarkdownRenderOptions = MarkdownRenderOptions()
     ) throws -> NativeRenderedMarkdownDocument {
+        let prepared = try prepareNativeDocument(markdown: markdown, title: title, options: options)
+        if Thread.isMainThread {
+            return try MainActor.assumeIsolated { try finishNativeDocument(prepared) }
+        }
+        return try DispatchQueue.main.sync {
+            try MainActor.assumeIsolated { try finishNativeDocument(prepared) }
+        }
+    }
+
+    /// Parses, sanitizes and highlights the document. Safe to call from any thread.
+    public func prepareNativeDocument(
+        markdown: String,
+        title: String = "Markdown Preview",
+        options: MarkdownRenderOptions = MarkdownRenderOptions()
+    ) throws -> PreparedNativeDocument {
         let rendered = try renderDocument(markdown: markdown, title: title, options: options)
-        guard !containsMermaid(in: rendered.html) else {
+        guard !rendered.requiresJavaScript else {
             throw MarkdownRenderError.requiresHTMLPresentation(
                 "Documents with Mermaid diagrams require HTML rendering."
             )
@@ -198,13 +240,31 @@ public struct MarkdownRenderer {
             in: stripSearchableShadow(from: rendered.html),
             marker: tableSpacerMarker
         )
-        let attributed = try makeAttributedString(fromHTML: nativeHTML)
+        return PreparedNativeDocument(
+            rendered: rendered,
+            nativeHTML: nativeHTML,
+            tableSpacerMarker: tableSpacerMarker
+        )
+    }
+
+    /// Converts a prepared document to an attributed string. AppKit's HTML
+    /// import must run on the main thread.
+    @MainActor
+    public func finishNativeDocument(_ prepared: PreparedNativeDocument) throws -> NativeRenderedMarkdownDocument {
+        let attributed = try NSAttributedString(
+            data: Data(prepared.nativeHTML.utf8),
+            options: [
+                .documentType: NSAttributedString.DocumentType.html,
+                .characterEncoding: String.Encoding.utf8.rawValue
+            ],
+            documentAttributes: nil
+        )
         let tableSpacedAttributed = addSpacingAfterNativeTables(
             in: attributed,
-            marker: tableSpacerMarker
+            marker: prepared.tableSpacerMarker
         )
         let initialHeadingOffsets = assignCharacterOffsets(
-            for: rendered.headings,
+            for: prepared.rendered.headings,
             in: tableSpacedAttributed.string
         )
         let spacedAttributed = addSpacingBeforeHeadings(
@@ -212,12 +272,12 @@ public struct MarkdownRenderer {
             headingOffsets: initialHeadingOffsets
         )
         let headingsWithOffsets = assignCharacterOffsets(
-            for: rendered.headings,
+            for: prepared.rendered.headings,
             in: spacedAttributed.string
         )
         return NativeRenderedMarkdownDocument(
             attributedString: spacedAttributed,
-            metadata: rendered.metadata,
+            metadata: prepared.rendered.metadata,
             headings: headingsWithOffsets
         )
     }
@@ -360,45 +420,7 @@ public struct MarkdownRenderer {
     }
 
     private func sanitize(html: String) -> String {
-        var sanitized = html
-
-        sanitized = sanitized.replacing(
-            pattern: #"<script\b[^>]*>[\s\S]*?</script>"#,
-            with: "",
-            options: [.caseInsensitive]
-        )
-
-        sanitized = sanitized.replacing(
-            pattern: #"<(iframe|object|embed)\b[^>]*>[\s\S]*?</\1>"#,
-            with: "",
-            options: [.caseInsensitive]
-        )
-
-        sanitized = sanitized.replacing(
-            pattern: #"\son\w+\s*=\s*\"[^\"]*\""#,
-            with: "",
-            options: [.caseInsensitive]
-        )
-
-        sanitized = sanitized.replacing(
-            pattern: #"\son\w+\s*=\s*'[^']*'"#,
-            with: "",
-            options: [.caseInsensitive]
-        )
-
-        sanitized = sanitized.replacing(
-            pattern: #"(href|src)\s*=\s*\"javascript:[^\"]*\""#,
-            with: "$1=\"#\"",
-            options: [.caseInsensitive]
-        )
-
-        sanitized = sanitized.replacing(
-            pattern: #"(href|src)\s*=\s*'javascript:[^']*'"#,
-            with: "$1='#'",
-            options: [.caseInsensitive]
-        )
-
-        return sanitized
+        HTMLSanitizer.sanitize(html)
     }
 
     private func addHeadingAnchors(html: String, collectTOC: Bool) -> (html: String, headings: [HeadingItem]) {
@@ -908,8 +930,13 @@ public struct MarkdownRenderer {
                     margin: 0 auto;
                 }
         """ : ""
+        // Only the renderer's own script may run: Markdown content cannot guess the nonce.
+        let scriptNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let contentSecurityPolicy = Self.contentSecurityPolicy(
+            scriptNonce: includesMermaid ? scriptNonce : nil
+        )
         let mermaidScript = includesMermaid ? """
-            <script type="module">
+            <script type="module" nonce="\(scriptNonce)">
                 import mermaid from "\(Self.mermaidModuleURL)";
 
                 const prefersDark = window.matchMedia('(prefers-color-scheme: dark)');
@@ -939,6 +966,7 @@ public struct MarkdownRenderer {
         <html lang="en">
         <head>
             <meta charset="utf-8">
+            <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy)">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>\(escapedTitle)</title>
             <meta name="description" content="\(escapedDescription)">
@@ -1051,6 +1079,26 @@ public struct MarkdownRenderer {
         """
     }
 
+    /// Blocks scripts, frames, plugins and form submissions from document content.
+    /// Images and media may still load from anywhere, as in any Markdown viewer.
+    static func contentSecurityPolicy(scriptNonce: String?) -> String {
+        let scriptSource = scriptNonce.map { "'nonce-\($0)' \(mermaidOrigin)" } ?? "'none'"
+        let connectSource = scriptNonce == nil ? "'none'" : mermaidOrigin
+        return [
+            "default-src 'none'",
+            "script-src \(scriptSource)",
+            "connect-src \(connectSource)",
+            "style-src 'unsafe-inline'",
+            "img-src * data: blob:",
+            "media-src * data: blob:",
+            "font-src data:",
+            "object-src 'none'",
+            "frame-src 'none'",
+            "base-uri 'none'",
+            "form-action 'none'"
+        ].joined(separator: "; ")
+    }
+
     private func paletteCSS(theme: MarkdownTheme) -> (light: String, dark: String) {
         switch theme {
         case .system:
@@ -1085,10 +1133,6 @@ public struct MarkdownRenderer {
             .replacingOccurrences(of: "'", with: "&#39;")
     }
 
-    private func containsMermaid(in html: String) -> Bool {
-        html.contains("<pre class=\"mermaid\">")
-    }
-
 #if canImport(AppKit)
     private func stripSearchableShadow(from html: String) -> String {
         html.replacing(
@@ -1104,26 +1148,6 @@ public struct MarkdownRenderer {
             with: "</table><span>\(marker)</span>",
             options: [.caseInsensitive]
         )
-    }
-
-    private func makeAttributedString(fromHTML html: String) throws -> NSAttributedString {
-        let options: [NSAttributedString.DocumentReadingOptionKey: Any] = [
-            .documentType: NSAttributedString.DocumentType.html,
-            .characterEncoding: String.Encoding.utf8.rawValue
-        ]
-        let make: () throws -> NSAttributedString = {
-            try NSAttributedString(
-                data: Data(html.utf8),
-                options: options,
-                documentAttributes: nil
-            )
-        }
-
-        if Thread.isMainThread {
-            return try make()
-        }
-
-        return try DispatchQueue.main.sync(execute: make)
     }
 
     private func addSpacingAfterNativeTables(

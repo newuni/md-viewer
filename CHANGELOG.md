@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- Replaced the regex HTML sanitizer with a scanner that follows the browser's tokenizer rules. Unquoted event handlers (`<img src=x onerror=…>`), entity- or whitespace-obfuscated `javascript:` URLs, unclosed `<iframe>`, `<meta http-equiv="refresh">`, `<base>`, `<form>` and SVG `<animate>` are now removed.
+- HTML previews carry a Content Security Policy: only the renderer's own Mermaid script (by nonce) may run; frames, plugins and form submissions are blocked.
+- The web preview enables JavaScript only for documents with Mermaid diagrams, and opens web and mail links in the default app instead of navigating inside the viewer.
+
+### Fixed
+
+- "Copy Link" on an outline heading now produces a `mdviewer://` link that MDViewer opens, scrolling to the heading. Paths with `&`, `=` or `#` are encoded correctly.
+- Quick Look no longer writes a temporary file for every preview.
+- Released builds now report the tag's version (they showed 1.0).
+- README links to the roadmap file that exists.
+
+### Changed
+
+- Documents are parsed and highlighted off the main thread; only the final AppKit conversion runs on it, so large files no longer freeze the window.
+- Updated swift-markdown to 0.9.0 (parser and table-formatting crash fixes), `actions/checkout` to v7 and `softprops/action-gh-release` to v3. CI caches Swift packages.
+
 ## [0.1.26] - 2026-05-05
 
 ### Fixed

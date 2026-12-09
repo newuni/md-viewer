@@ -610,6 +610,31 @@ struct MarkdownRendererCoreTests {
         #expect(githubColor != draculaColor)
     }
 
+    @Test @MainActor
+    func nativeRenderCanBePreparedOffTheMainThread() async throws {
+        let markdown = """
+        # Title
+
+        | A | B |
+        | - | - |
+        | 1 | 2 |
+
+        ## Next
+        """
+        let renderer = renderer
+        // Detached: runs on the cooperative pool, not the main actor.
+        let prepared = try await Task.detached {
+            try renderer.prepareNativeDocument(markdown: markdown)
+        }.value
+
+        let twoPhase = try renderer.finishNativeDocument(prepared)
+        let onePhase = try renderer.renderNativeDocument(markdown: markdown)
+
+        #expect(twoPhase.attributedString.string == onePhase.attributedString.string)
+        #expect(twoPhase.headings == onePhase.headings)
+        #expect(twoPhase.headings.map(\.anchor) == ["title", "next"])
+    }
+
     @Test
     func nativeRenderRejectsMermaidDiagrams() throws {
         let markdown = """

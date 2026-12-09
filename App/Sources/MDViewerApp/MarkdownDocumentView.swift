@@ -128,7 +128,7 @@ struct MarkdownDocumentView: View {
             bodyFontSize: bodyFontSize,
             codeFontSize: codeFontSize
         )) {
-            renderCurrentDocument()
+            await renderCurrentDocument()
         }
         .onReceive(NotificationCenter.default.publisher(for: HeadingLinkRouter.didRequestHeading)) { notification in
             guard let requestedURL = notification.object as? URL,
@@ -612,33 +612,44 @@ struct MarkdownDocumentView: View {
         )
     }
 
-    private func renderCurrentDocument() {
-        do {
-            let rendered = try renderer.renderNativeDocument(
-                markdown: effectiveMarkdownText,
-                title: fileURL?.lastPathComponent ?? "Markdown Preview",
-                options: nativeRenderOptions
-            )
+    /// Parses and highlights off the main thread; only AppKit's HTML import runs
+    /// on it. The previous render stays on screen until the new one is ready.
+    private func renderCurrentDocument() async {
+        let markdown = effectiveMarkdownText
+        let title = fileURL?.lastPathComponent ?? "Markdown Preview"
+        let nativeOptions = nativeRenderOptions
+        let fallbackOptions = renderOptions
+        let renderer = renderer
+
+        let prepared = await Task.detached(priority: .userInitiated) {
+            Result { try renderer.prepareNativeDocument(markdown: markdown, title: title, options: nativeOptions) }
+        }.value
+        guard !Task.isCancelled else { return }
+
+        if case let .success(preparedDocument) = prepared,
+           let rendered = try? renderer.finishNativeDocument(preparedDocument) {
             renderedNativeDocument = rendered
             renderedFallbackDocument = nil
             renderedErrorMessage = nil
             applyPendingHeadingLink()
-        } catch {
-            do {
-                let fallback = try renderer.renderDocument(
-                    markdown: effectiveMarkdownText,
-                    title: fileURL?.lastPathComponent ?? "Markdown Preview",
-                    options: renderOptions
-                )
-                renderedNativeDocument = nil
-                renderedFallbackDocument = fallback
-                renderedErrorMessage = nil
-                applyPendingHeadingLink()
-            } catch {
-                renderedNativeDocument = nil
-                renderedFallbackDocument = nil
-                renderedErrorMessage = error.localizedDescription
-            }
+            return
+        }
+
+        let fallback = await Task.detached(priority: .userInitiated) {
+            Result { try renderer.renderDocument(markdown: markdown, title: title, options: fallbackOptions) }
+        }.value
+        guard !Task.isCancelled else { return }
+
+        switch fallback {
+        case let .success(document):
+            renderedNativeDocument = nil
+            renderedFallbackDocument = document
+            renderedErrorMessage = nil
+            applyPendingHeadingLink()
+        case let .failure(error):
+            renderedNativeDocument = nil
+            renderedFallbackDocument = nil
+            renderedErrorMessage = error.localizedDescription
         }
     }
 

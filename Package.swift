@@ -17,7 +17,10 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-markdown.git", from: "0.8.0")
+        .package(url: "https://github.com/apple/swift-markdown.git", from: "0.8.0"),
+        // Pinned to 6.2.x: needed for `swift test` with Command Line Tools only (no Xcode);
+        // 6.3+ fails to link `_TestingInterop` against those toolchains.
+        .package(url: "https://github.com/swiftlang/swift-testing.git", .upToNextMinor(from: "6.2.4"))
     ],
     targets: [
         .target(
@@ -28,11 +31,17 @@ let package = Package(
         ),
         .executableTarget(
             name: "MDViewerCLI",
-            dependencies: ["MarkdownRendererCore"]
+            dependencies: [
+                "MarkdownRendererCore",
+                .product(name: "Testing", package: "swift-testing")
+            ]
         ),
         .testTarget(
             name: "MarkdownRendererCoreTests",
-            dependencies: ["MarkdownRendererCore"]
+            dependencies: [
+                "MarkdownRendererCore",
+                .product(name: "Testing", package: "swift-testing")
+            ]
         )
     ]
 )

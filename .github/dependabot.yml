@@ -8,3 +8,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # swift-testing 6.3+ breaks `swift test` on machines with Command Line Tools only.
+      - dependency-name: "github.com/swiftlang/swift-testing"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

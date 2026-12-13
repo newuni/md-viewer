@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.27] - 2026-12-13
+
 ### Security
 
 - Replaced the regex HTML sanitizer with a scanner that follows the browser's tokenizer rules. Unquoted event handlers (`<img src=x onerror=…>`), entity- or whitespace-obfuscated `javascript:` URLs, unclosed `<iframe>`, `<meta http-equiv="refresh">`, `<base>`, `<form>` and SVG `<animate>` are now removed.
@@ -14,7 +16,7 @@ All notable changes to this project will be documented in this file.
 
 - "Copy Link" on an outline heading now produces a `mdviewer://` link that MDViewer opens, scrolling to the heading. Paths with `&`, `=` or `#` are encoded correctly.
 - Quick Look no longer writes a temporary file for every preview.
-- Released builds now report the tag's version (they showed 1.0).
+- Released builds now report the tag's version instead of a fixed 0.1.0.
 - README links to the roadmap file that exists.
 
 ### Changed

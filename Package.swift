@@ -31,10 +31,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "MDViewerCLI",
-            dependencies: [
-                "MarkdownRendererCore",
-                .product(name: "Testing", package: "swift-testing")
-            ]
+            dependencies: ["MarkdownRendererCore"]
         ),
         .testTarget(
             name: "MarkdownRendererCoreTests",

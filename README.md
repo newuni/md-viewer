@@ -69,6 +69,17 @@ swift test
 open MDViewer.xcodeproj
 ```
 
+### Visual snapshots
+
+`Fixtures/visual/` holds demanding Markdown documents (typography, nested lists, code in many languages, tables, quotes and alerts, a GitHub-style README, Mermaid, edge cases). Render them the way the app does and review the result:
+
+```bash
+swift run md-viewer-snapshots
+open artifacts/visual/index.html
+```
+
+The gallery shows, for each fixture in light and dark, what MDViewer displays ("App": the native text view, or the web view for Mermaid) next to the same document in WebKit with the renderer's CSS. Options: `--only 03-code,04-tables`, `--themes system,github,solarized,dracula`, `--appearances light,dark`, `--width 1000`. It needs a logged-in macOS session (it draws offscreen windows). `swift test` runs structural checks over the same fixtures; known rendering gaps are marked with `withKnownIssue`.
+
 ## CLI usage
 
 ```bash

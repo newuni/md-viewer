@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `swift run md-viewer-snapshots` renders the documents in `Fixtures/visual/` the way the app shows them and writes PNG snapshots plus a side-by-side gallery to `artifacts/visual/`.
+- Structural tests over the same fixtures. Rendering gaps found in the review (unescaped `<…>` in code, headings without inline formatting, tight lists spaced as paragraphs, accent-less heading slugs, GitHub alerts, dropped task checkboxes) are recorded as known issues.
+
+### Fixed
+
+- The `md-viewer` CLI no longer links swift-testing.
+
 ## [0.1.27] - 2026-12-13
 
 ### Security

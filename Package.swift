@@ -14,6 +14,10 @@ let package = Package(
         .executable(
             name: "md-viewer",
             targets: ["MDViewerCLI"]
+        ),
+        .executable(
+            name: "md-viewer-snapshots",
+            targets: ["MDViewerVisualSnapshots"]
         )
     ],
     dependencies: [
@@ -31,6 +35,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "MDViewerCLI",
+            dependencies: ["MarkdownRendererCore"]
+        ),
+        .executableTarget(
+            name: "MDViewerVisualSnapshots",
             dependencies: ["MarkdownRendererCore"]
         ),
         .testTarget(

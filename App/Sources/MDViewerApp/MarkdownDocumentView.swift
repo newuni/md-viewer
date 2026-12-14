@@ -55,8 +55,7 @@ struct MarkdownDocumentView: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var renderedNativeDocument: NativeRenderedMarkdownDocument?
-    @State private var renderedFallbackDocument: RenderedMarkdownDocument?
+    @State private var renderedDocument: RenderedMarkdownDocument?
     @State private var renderedErrorMessage: String?
     @State private var liveText: String?
     @State private var watcher: MarkdownFileWatcher?
@@ -78,10 +77,8 @@ struct MarkdownDocumentView: View {
 
     @FocusState private var isSearchFieldFocused: Bool
 
-    @State private var nativeSearchRequest: NativeMarkdownTextView.SearchRequest?
-    @State private var nativeScrollRequest: NativeMarkdownTextView.ScrollRequest?
-    @State private var fallbackSearchRequest: HTMLWebView.SearchRequest?
-    @State private var fallbackScrollRequest: HTMLWebView.ScrollRequest?
+    @State private var searchRequest: HTMLWebView.SearchRequest?
+    @State private var scrollRequest: HTMLWebView.ScrollRequest?
 
     @State private var isLargeFile = false
     @State private var tier: RenderTier = .small
@@ -235,12 +232,12 @@ struct MarkdownDocumentView: View {
         MarkdownAppearance(rawValue: selectedAppearanceRaw) ?? .system
     }
 
-    private var resolvedNativeAppearance: MarkdownAppearance {
-        guard selectedAppearance == .system else {
-            return selectedAppearance
+    private var isDarkPage: Bool {
+        switch selectedAppearance {
+        case .dark: return true
+        case .light: return false
+        case .system: return colorScheme == .dark
         }
-
-        return colorScheme == .dark ? .dark : .light
     }
 
     private var isFastModeEnabled: Bool {
@@ -285,30 +282,20 @@ struct MarkdownDocumentView: View {
         HStack {
             if isReadingMode { Spacer(minLength: 0) }
             Group {
-                if renderedNativeDocument == nil, renderedFallbackDocument == nil, renderedErrorMessage == nil {
+                if renderedDocument == nil, renderedErrorMessage == nil {
                     ContentUnavailableView(
                         "Rendering Markdown",
                         systemImage: "doc.text.magnifyingglass",
                         description: Text("Loading preview...")
                     )
-                } else if let renderedNativeDocument {
-                    NativeMarkdownTextView(
-                        attributedString: renderedNativeDocument.attributedString,
-                        headingOffsets: headingOffsets,
-                        backgroundColor: nativeBackgroundColor,
-                        searchRequest: nativeSearchRequest,
-                        scrollRequest: nativeScrollRequest
-                    ) { found in
-                        searchStatusMessage = found ? nil : "No matches"
-                    } onActiveHeadingChange: { anchor in
-                        activeHeadingAnchor = anchor
-                    }
-                } else if let renderedFallbackDocument {
+                } else if let renderedDocument {
                     HTMLWebView(
-                        html: renderedFallbackDocument.html,
-                        allowsJavaScript: renderedFallbackDocument.requiresJavaScript,
-                        searchRequest: fallbackSearchRequest,
-                        scrollRequest: fallbackScrollRequest
+                        html: renderedDocument.html,
+                        documentURL: clipboardPreviewText == nil ? fileURL : nil,
+                        allowsJavaScript: renderedDocument.requiresJavaScript,
+                        pageBackgroundColor: pageBackgroundColor,
+                        searchRequest: searchRequest,
+                        scrollRequest: scrollRequest
                     ) { found in
                         searchStatusMessage = found ? nil : "No matches"
                     } onActiveHeadingChange: { anchor in
@@ -512,20 +499,7 @@ struct MarkdownDocumentView: View {
     }
 
     private var tocItems: [HeadingItem] {
-        let source = renderedNativeDocument?.headings ?? renderedFallbackDocument?.headings ?? []
-        return source.filter { (1...4).contains($0.level) }
-    }
-
-    private var headingOffsets: [String: Int] {
-        Dictionary(
-            uniqueKeysWithValues: (renderedNativeDocument?.headings ?? [])
-                .compactMap { heading in
-                    guard let offset = heading.characterOffset else {
-                        return nil
-                    }
-                    return (heading.anchor, offset)
-                }
-        )
+        (renderedDocument?.headings ?? []).filter { (1...4).contains($0.level) }
     }
 
     private var renderOptions: MarkdownRenderOptions {
@@ -540,39 +514,8 @@ struct MarkdownDocumentView: View {
         )
     }
 
-    private var nativeRenderOptions: MarkdownRenderOptions {
-        MarkdownRenderOptions(
-            syntaxHighlightingEnabled: !isFastModeEnabled,
-            tocExtractionEnabled: !isFastModeEnabled,
-            fastMode: isFastModeEnabled,
-            theme: selectedTheme,
-            appearance: resolvedNativeAppearance,
-            bodyFontSize: bodyFontSize,
-            codeFontSize: codeFontSize
-        )
-    }
-
-    private var nativeBackgroundColor: NSColor {
-        switch (selectedTheme, resolvedNativeAppearance) {
-        case (.system, .light):
-            return NSColor(hex: 0xf8f8f8)
-        case (.system, .dark):
-            return NSColor(hex: 0x111315)
-        case (.github, .light):
-            return NSColor(hex: 0xffffff)
-        case (.github, .dark):
-            return NSColor(hex: 0x0d1117)
-        case (.solarized, .light):
-            return NSColor(hex: 0xfdf6e3)
-        case (.solarized, .dark):
-            return NSColor(hex: 0x002b36)
-        case (.dracula, .light):
-            return NSColor(hex: 0xf8f8f2)
-        case (.dracula, .dark):
-            return NSColor(hex: 0x282a36)
-        case (_, .system):
-            return colorScheme == .dark ? NSColor.windowBackgroundColor : NSColor.textBackgroundColor
-        }
+    private var pageBackgroundColor: NSColor {
+        NSColor(hexString: selectedTheme.pageBackgroundHex(dark: isDarkPage)) ?? .textBackgroundColor
     }
 
     private var searchSignature: String {
@@ -598,13 +541,7 @@ struct MarkdownDocumentView: View {
 
         let shouldResetSelection = lastSearchSignature != searchSignature
         lastSearchSignature = searchSignature
-        nativeSearchRequest = NativeMarkdownTextView.SearchRequest(
-            query: query,
-            caseSensitive: isCaseSensitiveSearch,
-            backwards: backwards,
-            resetSelection: shouldResetSelection
-        )
-        fallbackSearchRequest = HTMLWebView.SearchRequest(
+        searchRequest = HTMLWebView.SearchRequest(
             query: query,
             caseSensitive: isCaseSensitiveSearch,
             backwards: backwards,
@@ -612,43 +549,31 @@ struct MarkdownDocumentView: View {
         )
     }
 
-    /// Parses and highlights off the main thread; only AppKit's HTML import runs
-    /// on it. The previous render stays on screen until the new one is ready.
+    /// Renders off the main thread. The previous render stays on screen until
+    /// the new one is ready.
     private func renderCurrentDocument() async {
         let markdown = effectiveMarkdownText
         let title = fileURL?.lastPathComponent ?? "Markdown Preview"
-        let nativeOptions = nativeRenderOptions
-        let fallbackOptions = renderOptions
+        let options = renderOptions
+        let imageBaseURL = clipboardPreviewText == nil ? fileURL : nil
         let renderer = renderer
 
-        let prepared = await Task.detached(priority: .userInitiated) {
-            Result { try renderer.prepareNativeDocument(markdown: markdown, title: title, options: nativeOptions) }
+        let result = await Task.detached(priority: .userInitiated) {
+            Result {
+                let document = try renderer.renderDocument(markdown: markdown, title: title, options: options)
+                // WebKit does not load local files into an HTML string: inline the images.
+                return imageBaseURL.map { renderer.embeddingLocalImages(in: document, relativeTo: $0) } ?? document
+            }
         }.value
         guard !Task.isCancelled else { return }
 
-        if case let .success(preparedDocument) = prepared,
-           let rendered = try? renderer.finishNativeDocument(preparedDocument) {
-            renderedNativeDocument = rendered
-            renderedFallbackDocument = nil
-            renderedErrorMessage = nil
-            applyPendingHeadingLink()
-            return
-        }
-
-        let fallback = await Task.detached(priority: .userInitiated) {
-            Result { try renderer.renderDocument(markdown: markdown, title: title, options: fallbackOptions) }
-        }.value
-        guard !Task.isCancelled else { return }
-
-        switch fallback {
+        switch result {
         case let .success(document):
-            renderedNativeDocument = nil
-            renderedFallbackDocument = document
+            renderedDocument = document
             renderedErrorMessage = nil
             applyPendingHeadingLink()
         case let .failure(error):
-            renderedNativeDocument = nil
-            renderedFallbackDocument = nil
+            renderedDocument = nil
             renderedErrorMessage = error.localizedDescription
         }
     }
@@ -754,11 +679,15 @@ struct MarkdownDocumentView: View {
 
     private func exportCurrentHTML() {
         do {
-            let rendered = try renderer.renderDocument(
+            var rendered = try renderer.renderDocument(
                 markdown: effectiveMarkdownText,
                 title: fileURL?.lastPathComponent ?? "Markdown Preview",
                 options: renderOptions
             )
+            // Self-contained export: local images travel inside the file.
+            if clipboardPreviewText == nil, let fileURL {
+                rendered = renderer.embeddingLocalImages(in: rendered, relativeTo: fileURL)
+            }
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.html]
             panel.nameFieldStringValue = (fileURL?.deletingPathExtension().lastPathComponent ?? "preview") + ".html"
@@ -780,8 +709,7 @@ struct MarkdownDocumentView: View {
     }
 
     private func scrollTo(anchor: String) {
-        nativeScrollRequest = NativeMarkdownTextView.ScrollRequest(anchor: anchor)
-        fallbackScrollRequest = HTMLWebView.ScrollRequest(anchor: anchor)
+        scrollRequest = HTMLWebView.ScrollRequest(anchor: anchor)
         activeHeadingAnchor = anchor
     }
 
@@ -799,7 +727,7 @@ struct MarkdownDocumentView: View {
     private func applyPendingHeadingLink() {
         guard
             let fileURL,
-            renderedNativeDocument != nil || renderedFallbackDocument != nil,
+            renderedDocument != nil,
             let anchor = HeadingLinkRouter.shared.takePendingAnchor(for: fileURL)
         else {
             return
@@ -829,11 +757,16 @@ private struct RenderTaskKey: Hashable {
 }
 
 private extension NSColor {
-    convenience init(hex: Int) {
+    /// `#rrggbb`, as the renderer's palettes write colours.
+    convenience init?(hexString: String) {
+        let digits = hexString.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        guard digits.count == 6, let value = Int(digits, radix: 16) else {
+            return nil
+        }
         self.init(
-            calibratedRed: CGFloat((hex >> 16) & 0xff) / 255.0,
-            green: CGFloat((hex >> 8) & 0xff) / 255.0,
-            blue: CGFloat(hex & 0xff) / 255.0,
+            srgbRed: CGFloat((value >> 16) & 0xff) / 255.0,
+            green: CGFloat((value >> 8) & 0xff) / 255.0,
+            blue: CGFloat(value & 0xff) / 255.0,
             alpha: 1
         )
     }

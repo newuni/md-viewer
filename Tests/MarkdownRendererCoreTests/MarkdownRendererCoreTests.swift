@@ -1,9 +1,6 @@
 import Foundation
 import Testing
 @testable import MarkdownRendererCore
-#if canImport(AppKit)
-import AppKit
-#endif
 
 struct MarkdownRendererCoreTests {
     private let renderer = MarkdownRenderer()
@@ -21,7 +18,8 @@ struct MarkdownRendererCoreTests {
 
         #expect(html.contains("<h1 id=\"title\">Title</h1>"))
         #expect(html.contains("<ul>"))
-        #expect(html.contains("<li><p>One</p>"))
+        // Tight list: items are not wrapped in paragraphs.
+        #expect(html.contains("<li>One</li>"))
     }
 
     @Test
@@ -49,7 +47,7 @@ struct MarkdownRendererCoreTests {
         let html = try renderer.render(markdown: markdown)
 
         #expect(html.contains("<table>"))
-        #expect(html.contains("<td>1</td>"))
+        #expect(html.contains(#"<td class="mdv-nowrap">1</td>"#))
     }
 
     @Test
@@ -151,7 +149,8 @@ struct MarkdownRendererCoreTests {
 
         #expect(html.contains("href=\"#requisitos-previos\""))
         #expect(html.contains("<h2 id=\"requisitos-previos\">Requisitos previos</h2>"))
-        #expect(html.contains("<h2 id=\"requisitos-previos-2\">Requisitos previos</h2>"))
+        // GitHub numbers repeated headings from 1.
+        #expect(html.contains("<h2 id=\"requisitos-previos-1\">Requisitos previos</h2>"))
     }
 
     @Test
@@ -193,7 +192,7 @@ struct MarkdownRendererCoreTests {
 
         let rendered = try renderer.renderDocument(markdown: markdown)
 
-        #expect(rendered.html.contains("<pre class=\"mermaid\">"))
+        #expect(rendered.html.contains("<pre class=\"mdv-mermaid\">"))
         #expect(rendered.html.contains("graph TD"))
         #expect(rendered.html.contains("Start --&gt; Stop"))
         #expect(rendered.html.contains("import mermaid from \"https://cdn.jsdelivr.net/npm/mermaid@11.13.0/dist/mermaid.esm.min.mjs\""))
@@ -377,7 +376,9 @@ struct MarkdownRendererCoreTests {
         let body = html.components(separatedBy: "<body").last ?? html
 
         #expect(!body.localizedCaseInsensitiveContains("onerror"))
-        #expect(!body.localizedCaseInsensitiveContains("onload"))
+        // Not a tag for CommonMark (or GitHub): it is shown as escaped text.
+        #expect(!body.contains("<svg/onload"))
+        #expect(body.contains("&lt;svg/onload=alert(2)&gt;"))
         #expect(!body.localizedCaseInsensitiveContains("script:"))
         #expect(!body.localizedCaseInsensitiveContains("<iframe"))
         #expect(!body.localizedCaseInsensitiveContains("<meta"))
@@ -494,187 +495,179 @@ struct MarkdownRendererCoreTests {
         }
     }
 
-#if canImport(AppKit)
     @Test
-    func nativeRenderProducesAttributedStringAndHeadingOffsets() throws {
-        let markdown = """
-        # Intro
+    func headingSlugsFollowGitHub() {
+        #expect(HeadingSlugger.baseSlug(for: "Instalación rápida") == "instalación-rápida")
+        #expect(HeadingSlugger.baseSlug(for: "API & SDK (v2)") == "api--sdk-v2")
+        #expect(HeadingSlugger.baseSlug(for: "snake_case and kebab-case") == "snake_case-and-kebab-case")
+        #expect(HeadingSlugger.baseSlug(for: "🚀 Launch") == "-launch")
+        #expect(HeadingSlugger.baseSlug(for: "!!!") == "section")
 
-        Paragraph body.
-
-        ## Details
-
-        More text.
-        """
-
-        let rendered = try renderer.renderNativeDocument(markdown: markdown)
-
-        #expect(rendered.attributedString.length > 0)
-        #expect(rendered.attributedString.string.contains("Paragraph body."))
-        #expect(rendered.headings.count == 2)
-        #expect(rendered.headings[0].anchor == "intro")
-        #expect((rendered.headings[0].characterOffset ?? -1) >= 0)
-        #expect((rendered.headings[1].characterOffset ?? -1) >= 0)
+        var slugger = HeadingSlugger()
+        #expect(slugger.slug(for: "Notes") == "notes")
+        #expect(slugger.slug(for: "Notes") == "notes-1")
+        #expect(slugger.slug(for: "Notes") == "notes-2")
     }
 
     @Test
-    func nativeFastModeDisablesTOCExtraction() throws {
-        let markdown = """
-        ## Section one
-        """
+    func headingsKeepInlineFormattingAndAnchorFromPlainText() throws {
+        let rendered = try renderer.renderDocument(markdown: "## The `render()` call is **fast**")
 
-        let rendered = try renderer.renderNativeDocument(
-            markdown: markdown,
-            options: MarkdownRenderOptions(
-                syntaxHighlightingEnabled: true,
-                tocExtractionEnabled: true,
-                fastMode: true
-            )
-        )
-
-        #expect(rendered.headings.isEmpty)
+        #expect(rendered.html.contains(#"<h2 id="the-render-call-is-fast">The <code>render()</code> call is <strong>fast</strong></h2>"#))
+        #expect(rendered.headings.first?.text == "The render() call is fast")
     }
 
     @Test
-    func nativeRenderDoesNotExposeSearchableShadowText() throws {
-        let token = "UNIQUE_NATIVE_SHADOW_TOKEN"
+    func escapesAngleBracketsInTextAndCode() throws {
         let markdown = """
-        # Heading
+        Generic `Vec<String>` and a literal <User | null> in text.
 
-        Body \(token)
-        """
-
-        let rendered = try renderer.renderNativeDocument(markdown: markdown)
-        let occurrences = rendered.attributedString.string.components(separatedBy: token).count - 1
-
-        #expect(occurrences == 1)
-    }
-
-    @Test
-    func nativeRenderAddsBreathingRoomBeforeHeadings() throws {
-        let markdown = """
-        Intro line
-        ## Heading
-        """
-
-        let rendered = try renderer.renderNativeDocument(markdown: markdown)
-        let text = rendered.attributedString.string
-        guard let headingRange = text.range(of: "Heading") else {
-            #expect(Bool(false))
-            return
-        }
-
-        let prefix = String(text[..<headingRange.lowerBound])
-        #expect(prefix.hasSuffix("\n\n"))
-    }
-
-    @Test
-    func nativeRenderAddsBreathingRoomAfterTablesBeforeParagraphs() throws {
-        let markdown = """
-        | Name | Value |
-        | --- | --- |
-        | Alpha | 1 |
-
-        Summary after table.
-        """
-
-        let rendered = try renderer.renderNativeDocument(markdown: markdown)
-        let text = rendered.attributedString.string
-        guard let summaryRange = text.range(of: "Summary after table.") else {
-            #expect(Bool(false))
-            return
-        }
-
-        let prefix = String(text[..<summaryRange.lowerBound])
-        #expect(prefix.hasSuffix("\n\n"))
-        #expect(!text.contains("MDV_NATIVE_TABLE_SPACER"))
-    }
-
-    @Test
-    func nativeRenderAppliesThemeTextColorAttributes() throws {
-        let markdown = "Theme body text."
-        let github = try renderer.renderNativeDocument(
-            markdown: markdown,
-            options: MarkdownRenderOptions(theme: .github, appearance: .light)
-        )
-        let dracula = try renderer.renderNativeDocument(
-            markdown: markdown,
-            options: MarkdownRenderOptions(theme: .dracula, appearance: .dark)
-        )
-
-        let githubColor = foregroundColor(in: github.attributedString, matching: markdown)
-        let draculaColor = foregroundColor(in: dracula.attributedString, matching: markdown)
-
-        #expect(githubColor != nil)
-        #expect(draculaColor != nil)
-        #expect(githubColor != draculaColor)
-    }
-
-    @Test @MainActor
-    func nativeRenderCanBePreparedOffTheMainThread() async throws {
-        let markdown = """
-        # Title
-
-        | A | B |
-        | - | - |
-        | 1 | 2 |
-
-        ## Next
-        """
-        let renderer = renderer
-        // Detached: runs on the cooperative pool, not the main actor.
-        let prepared = try await Task.detached {
-            try renderer.prepareNativeDocument(markdown: markdown)
-        }.value
-
-        let twoPhase = try renderer.finishNativeDocument(prepared)
-        let onePhase = try renderer.renderNativeDocument(markdown: markdown)
-
-        #expect(twoPhase.attributedString.string == onePhase.attributedString.string)
-        #expect(twoPhase.headings == onePhase.headings)
-        #expect(twoPhase.headings.map(\.anchor) == ["title", "next"])
-    }
-
-    @Test
-    func nativeRenderRejectsMermaidDiagrams() throws {
-        let markdown = """
-        ```mermaid
-        graph TD
-            A --> B
+        ```ts
+        function f(): Promise<User | null> { return null }
         ```
         """
 
-        do {
-            _ = try renderer.renderNativeDocument(markdown: markdown)
-            #expect(Bool(false), "Expected requiresHTMLPresentation error")
-        } catch let error as MarkdownRenderError {
-            switch error {
-            case let .requiresHTMLPresentation(reason):
-                #expect(reason.contains("Mermaid"))
-            default:
-                #expect(Bool(false), "Unexpected MarkdownRenderError: \(error.localizedDescription)")
-            }
-        }
+        let html = try renderer.render(markdown: markdown)
+
+        #expect(html.contains("<code>Vec&lt;String&gt;</code>"))
+        #expect(html.contains(#"<span class="tok-type">Promise</span>&lt;<span class="tok-type">User</span>"#))
+        #expect(!html.contains("Promise<User"))
     }
 
-    private func foregroundColor(in attributed: NSAttributedString, matching text: String) -> String? {
-        let range = (attributed.string as NSString).range(of: text)
-        guard range.location != NSNotFound else {
-            return nil
-        }
+    @Test
+    func turnsGitHubAlertsIntoCallouts() throws {
+        let markdown = """
+        > [!WARNING]
+        > Back up first.
 
-        guard let color = attributed.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor else {
-            return nil
-        }
+        > [!tip]
+        >
+        > Second paragraph form.
 
-        guard let rgb = color.usingColorSpace(.sRGB) else {
-            return nil
-        }
+        > A plain quote with [!NOTE] inside.
+        """
 
-        let red = Int(round(rgb.redComponent * 255))
-        let green = Int(round(rgb.greenComponent * 255))
-        let blue = Int(round(rgb.blueComponent * 255))
-        return String(format: "%02x%02x%02x", red, green, blue)
+        let html = try renderer.render(markdown: markdown)
+
+        #expect(html.contains(#"<div class="markdown-alert markdown-alert-warning">"#))
+        #expect(html.contains("Warning</p>\n<p>Back up first.</p>\n</div>"))
+        #expect(html.contains(#"<div class="markdown-alert markdown-alert-tip">"#))
+        #expect(html.contains("<p>Second paragraph form.</p>"))
+        #expect(!html.contains("[!WARNING]"))
+        #expect(!html.contains("[!tip]"))
+        #expect(html.contains("<blockquote>\n<p>A plain quote with [!NOTE] inside.</p>\n</blockquote>"))
     }
-#endif
+
+    @Test
+    func tableCellsKeepAlignmentAndShortValuesOnOneLine() throws {
+        let markdown = """
+        | Left | Right |
+        | :--- | ----: |
+        | 2026-01-10 | A cell with a much longer sentence that may wrap |
+        """
+
+        let html = try renderer.render(markdown: markdown)
+
+        #expect(html.contains(#"<td style="text-align: left" class="mdv-nowrap">2026-01-10</td>"#))
+        #expect(html.contains(#"<td style="text-align: right">A cell with a much longer sentence that may wrap</td>"#))
+    }
+
+    @Test
+    func rendersFootnotes() throws {
+        let markdown = """
+        Claim[^1].
+
+        [^1]: Source.
+        """
+
+        let html = try renderer.render(markdown: markdown)
+
+        #expect(html.contains("data-footnote-ref"))
+        #expect(html.contains(#"class="footnotes""#))
+        #expect(html.contains("Source."))
+    }
+
+    @Test
+    func highlighterKeepsEveryCharacterAndEscapesIt() {
+        let code = #"let s = "a<b" // x && y"#
+        let escaped = code
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+
+        let highlighted = SyntaxHighlighter.highlight(escapedCode: escaped, language: "swift")
+        let visibleText = highlighted
+            .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&amp;", with: "&")
+
+        #expect(visibleText == code)
+        #expect(highlighted.contains(#"<span class="tok-keyword">let</span>"#))
+        #expect(highlighted.contains(#"<span class="tok-string">"a&lt;b"</span>"#))
+        #expect(highlighted.contains(#"<span class="tok-comment">// x &amp;&amp; y</span>"#))
+    }
+
+    @Test
+    func highlighterLeavesUnknownLanguagesAndRawMarkupAlone() {
+        #expect(SyntaxHighlighter.highlight(escapedCode: "a &lt; b", language: "brainfuck") == "a &lt; b")
+        #expect(SyntaxHighlighter.highlight(escapedCode: "<b>x</b>", language: "swift") == "<b>x</b>")
+        #expect(SyntaxHighlighter.highlight(escapedCode: "x", language: nil) == "x")
+    }
+
+    @Test
+    func embedsLocalImagesAsDataURLs() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "mdv-images-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory.appending(path: "img"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let documentURL = directory.appending(path: "README.md")
+        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#
+        try Data(svg.utf8).write(to: directory.appending(path: "img/logo one.svg"))
+        try Data("not an image".utf8).write(to: directory.appending(path: "notes.txt"))
+
+        let markdown = """
+        ![Logo](img/logo%20one.svg) ![Remote](https://example.com/a.png) ![Missing](img/none.png) ![Text](notes.txt)
+        """
+        let rendered = try renderer.renderDocument(markdown: markdown)
+        let embedded = renderer.embeddingLocalImages(in: rendered, relativeTo: documentURL)
+
+        #expect(embedded.html.contains("src=\"data:image/svg+xml;base64,\(Data(svg.utf8).base64EncodedString())\""))
+        #expect(embedded.html.contains(#"src="https://example.com/a.png""#))
+        #expect(embedded.html.contains(#"src="img/none.png""#))
+        #expect(embedded.html.contains(#"src="notes.txt""#))
+
+        let overBudget = renderer.embeddingLocalImages(in: rendered, relativeTo: documentURL, byteBudget: 4)
+        #expect(overBudget.html.contains(#"src="img/logo%20one.svg""#))
+    }
+
+    @Test
+    func themesExposeTheirPageBackground() {
+        #expect(MarkdownTheme.github.pageBackgroundHex(dark: false) == "#ffffff")
+        #expect(MarkdownTheme.github.pageBackgroundHex(dark: true) == "#0d1117")
+        #expect(MarkdownRenderer().renderTheme(.dracula).contains(MarkdownTheme.dracula.pageBackgroundHex(dark: true)))
+    }
+
+    @Test
+    func appearanceIsAppliedToTheRootElement() throws {
+        let dark = try renderer.render(markdown: "x", options: MarkdownRenderOptions(appearance: .dark))
+        let system = try renderer.render(markdown: "x", options: MarkdownRenderOptions(appearance: .system))
+
+        #expect(dark.contains(#"<html lang="en" class="theme-dark">"#))
+        #expect(system.contains(#"<html lang="en">"#))
+        #expect(system.contains("@media (prefers-color-scheme: dark)"))
+    }
+
+    @Test
+    func searchableTextStaysOutOfThePage() throws {
+        let html = try renderer.render(markdown: "# Title\n\nBody")
+
+        #expect(html.contains(#"<div id="mdv-search-shadow" hidden>"#))
+    }
 }
+
+private extension MarkdownRenderer {
+    func renderTheme(_ theme: MarkdownTheme) -> String {
+        (try? render(markdown: "x", options: MarkdownRenderOptions(theme: theme, appearance: .dark))) ?? ""
+    }
+}
+

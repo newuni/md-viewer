@@ -3,16 +3,16 @@ import Foundation
 import MarkdownRendererCore
 import WebKit
 
-// Renders every Markdown fixture the way the app shows it and writes PNG
-// snapshots plus an index.html gallery for side-by-side review.
+// Renders every Markdown fixture the way the app shows it (a WKWebView that
+// loads the page with the document's own URL as base) and writes PNG
+// snapshots plus an index.html gallery with light and dark side by side.
 //
 //   swift run md-viewer-snapshots [--fixtures Fixtures/visual] [--out artifacts/visual]
 //                                 [--width 1000] [--themes system,github]
 //                                 [--appearances light,dark] [--only 03-code]
 //
-// Columns: "App" is what MDViewer displays (native text view, or the HTML
-// fallback for Mermaid documents); "HTML" is the same document in WebKit with
-// the renderer's CSS, as a reference of the intended styling.
+// Pages are rendered with the "system" appearance, as the app does by
+// default: light or dark comes from the window, through prefers-color-scheme.
 
 struct SnapshotOptions {
     var fixturesDirectory = URL(filePath: "Fixtures/visual")
@@ -81,68 +81,8 @@ func spinRunLoop(until condition: () -> Bool, timeout: TimeInterval, step: Strin
     }
 }
 
-/// Background colors the app paints behind the native text view
-/// (mirrors MarkdownDocumentView.nativeBackgroundColor).
-func nativeBackgroundColor(theme: MarkdownTheme, appearance: MarkdownAppearance) -> NSColor {
-    let hex: Int
-    switch (theme, appearance) {
-    case (.system, .dark): hex = 0x111315
-    case (.system, _): hex = 0xf8f8f8
-    case (.github, .dark): hex = 0x0d1117
-    case (.github, _): hex = 0xffffff
-    case (.solarized, .dark): hex = 0x002b36
-    case (.solarized, _): hex = 0xfdf6e3
-    case (.dracula, .dark): hex = 0x282a36
-    case (.dracula, _): hex = 0xf8f8f2
-    }
-    return NSColor(
-        srgbRed: CGFloat((hex >> 16) & 0xff) / 255,
-        green: CGFloat((hex >> 8) & 0xff) / 255,
-        blue: CGFloat(hex & 0xff) / 255,
-        alpha: 1
-    )
-}
-
 func nsAppearance(_ appearance: MarkdownAppearance) -> NSAppearance {
     NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)!
-}
-
-/// Lays out the attributed string in an NSTextView configured like
-/// NativeMarkdownTextView and draws it at 2x.
-@MainActor
-func snapshotNative(
-    _ document: NativeRenderedMarkdownDocument,
-    width: CGFloat,
-    theme: MarkdownTheme,
-    appearance: MarkdownAppearance
-) throws -> NSBitmapImageRep {
-    let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 100))
-    textView.isEditable = false
-    textView.isSelectable = true
-    textView.drawsBackground = true
-    textView.backgroundColor = nativeBackgroundColor(theme: theme, appearance: appearance)
-    textView.importsGraphics = false
-    textView.textContainerInset = NSSize(width: 20, height: 20)
-    textView.usesAdaptiveColorMappingForDarkAppearance = true
-    textView.isVerticallyResizable = true
-    textView.isHorizontallyResizable = false
-    textView.textContainer?.widthTracksTextView = true
-    textView.appearance = nsAppearance(appearance)
-    textView.textStorage?.setAttributedString(document.attributedString)
-
-    guard let layoutManager = textView.layoutManager, let container = textView.textContainer else {
-        throw SnapshotError.snapshotFailed("text view without layout manager")
-    }
-    layoutManager.ensureLayout(for: container)
-    let height = ceil(layoutManager.usedRect(for: container).height + textView.textContainerInset.height * 2)
-    textView.frame = NSRect(x: 0, y: 0, width: width, height: height)
-    layoutManager.ensureLayout(for: container)
-
-    return try drawAt2x(size: textView.bounds.size) { rep in
-        nsAppearance(appearance).performAsCurrentDrawingAppearance {
-            textView.cacheDisplay(in: textView.bounds, to: rep)
-        }
-    }
 }
 
 @MainActor
@@ -186,19 +126,19 @@ final class HTMLSnapshotter: NSObject, WKNavigationDelegate {
         window.orderFrontRegardless()
     }
 
-    func snapshot(html: String, appearance: MarkdownAppearance, waitsForMermaid: Bool) throws -> NSBitmapImageRep {
+    func snapshot(html: String, baseURL: URL?, appearance: MarkdownAppearance, waitsForMermaid: Bool) throws -> NSBitmapImageRep {
         window.appearance = nsAppearance(appearance)
         // Start short: scrollHeight never reports less than the viewport height.
         window.setContentSize(NSSize(width: webView.frame.width, height: 100))
         webView.frame = NSRect(x: 0, y: 0, width: webView.frame.width, height: 100)
         didFinishLoading = false
         loadError = nil
-        webView.loadHTMLString(html, baseURL: nil)
+        webView.loadHTMLString(html, baseURL: baseURL)
         try spinRunLoop(until: { didFinishLoading || loadError != nil }, timeout: 30, step: "loading HTML")
         if let loadError { throw loadError }
 
         if waitsForMermaid {
-            let script = "document.querySelectorAll('pre.mermaid').length === document.querySelectorAll('pre.mermaid svg').length"
+            let script = "document.querySelectorAll('pre.mdv-mermaid').length === document.querySelectorAll('pre.mdv-mermaid svg').length"
             try? spinRunLoop(until: { (try? evaluate(script)) as? Bool == true }, timeout: 30, step: "rendering Mermaid")
         }
 
@@ -262,10 +202,8 @@ struct SnapshotEntry {
     let fixture: String
     let theme: MarkdownTheme
     let appearance: MarkdownAppearance
-    let appFile: String
-    let appEngine: String
-    let htmlFile: String
-    let renderMilliseconds: Int
+    let file: String
+    let milliseconds: Int
 }
 
 func writePNG(_ rep: NSBitmapImageRep, to url: URL) throws {
@@ -282,23 +220,21 @@ func escapeHTML(_ value: String) -> String {
 }
 
 func galleryHTML(entries: [SnapshotEntry], width: CGFloat) -> String {
-    let sections = Dictionary(grouping: entries, by: \.fixture)
-        .sorted { $0.key < $1.key }
-        .map { fixture, items -> String in
-            let rows = items.map { entry in
+    let fixtures = Array(Set(entries.map(\.fixture))).sorted()
+    let sections = fixtures.map { fixture -> String in
+        let items = entries.filter { $0.fixture == fixture }
+        let themes = items.map(\.theme.rawValue).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let rows = themes.map { theme -> String in
+            let figures = items.filter { $0.theme.rawValue == theme }.map { entry in
                 """
-                <h3>\(entry.theme.rawValue) · \(entry.appearance.rawValue) <small>(\(entry.appEngine), \(entry.renderMilliseconds) ms)</small></h3>
-                <div class="pair">
-                  <figure><figcaption>App</figcaption><a href="\(entry.appFile)"><img src="\(entry.appFile)" loading="lazy"></a></figure>
-                  <figure><figcaption>HTML (referencia)</figcaption><a href="\(entry.htmlFile)"><img src="\(entry.htmlFile)" loading="lazy"></a></figure>
-                </div>
+                <figure><figcaption>\(entry.appearance.rawValue) <small>\(entry.milliseconds) ms</small></figcaption><a href="\(entry.file)"><img src="\(entry.file)" loading="lazy"></a></figure>
                 """
             }.joined(separator: "\n")
-            return "<section id=\"\(fixture)\"><h2>\(escapeHTML(fixture))</h2>\n\(rows)\n</section>"
-        }
-    let toc = sections.isEmpty ? "" : Dictionary(grouping: entries, by: \.fixture).keys.sorted()
-        .map { "<a href=\"#\($0)\">\(escapeHTML($0))</a>" }
-        .joined(separator: " · ")
+            return "<h3>\(theme)</h3>\n<div class=\"row\">\(figures)</div>"
+        }.joined(separator: "\n")
+        return "<section id=\"\(fixture)\"><h2>\(escapeHTML(fixture))</h2>\n\(rows)\n</section>"
+    }
+    let toc = fixtures.map { "<a href=\"#\($0)\">\(escapeHTML($0))</a>" }.joined(separator: " · ")
 
     return """
     <!doctype html>
@@ -311,8 +247,8 @@ func galleryHTML(entries: [SnapshotEntry], width: CGFloat) -> String {
       nav { margin-bottom: 16px; }
       section { margin-bottom: 48px; }
       h2 { border-bottom: 1px solid #c7c7cc; padding-bottom: 4px; }
-      h3 small { font-weight: normal; color: #6e6e73; }
-      .pair { display: grid; grid-template-columns: repeat(2, minmax(0, \(Int(width))px)); gap: 16px; align-items: start; }
+      small { font-weight: normal; color: #6e6e73; }
+      .row { display: grid; grid-template-columns: repeat(2, minmax(0, \(Int(width))px)); gap: 16px; align-items: start; }
       figure { margin: 0; }
       figcaption { font-weight: 600; margin-bottom: 4px; }
       img { width: 100%; border: 1px solid #c7c7cc; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
@@ -320,7 +256,7 @@ func galleryHTML(entries: [SnapshotEntry], width: CGFloat) -> String {
     </head>
     <body>
     <h1>MDViewer · capturas visuales</h1>
-    <p>Generado el \(ISO8601DateFormatter().string(from: Date())) a \(Int(width)) pt de ancho.</p>
+    <p>Generado el \(ISO8601DateFormatter().string(from: Date())) a \(Int(width)) pt de ancho, como lo muestra la app (WebKit).</p>
     <nav>\(toc)</nav>
     \(sections.joined(separator: "\n"))
     </body>
@@ -354,41 +290,25 @@ func runSnapshots() throws {
 
         for theme in options.themes {
             for appearance in options.appearances {
-                let renderOptions = MarkdownRenderOptions(theme: theme, appearance: appearance)
-                let prefix = "\(name)-\(theme.rawValue)-\(appearance.rawValue)"
-                let html = try renderer.renderDocument(markdown: markdown, title: fixtureURL.lastPathComponent, options: renderOptions)
-
-                // Same order as MarkdownDocumentView: native first, HTML when native throws.
+                // As the app does by default: the page follows the window's appearance.
+                let renderOptions = MarkdownRenderOptions(theme: theme, appearance: .system)
+                let file = "\(name)-\(theme.rawValue)-\(appearance.rawValue).png"
                 let start = Date()
-                let appImage: NSBitmapImageRep
-                var appEngine: String
-                do {
-                    let native = try renderer.renderNativeDocument(markdown: markdown, title: fixtureURL.lastPathComponent, options: renderOptions)
-                    appEngine = "nativo"
-                    appImage = try snapshotNative(native, width: options.width, theme: theme, appearance: appearance)
-                } catch {
-                    appEngine = html.requiresJavaScript
-                        ? "fallback HTML: Mermaid"
-                        : "fallback HTML: \(error.localizedDescription)"
-                    appImage = try htmlSnapshotter.snapshot(html: html.html, appearance: appearance, waitsForMermaid: html.requiresJavaScript)
-                }
-                let milliseconds = Int(Date().timeIntervalSince(start) * 1000)
-                let referenceImage = try htmlSnapshotter.snapshot(html: html.html, appearance: appearance, waitsForMermaid: html.requiresJavaScript)
-
-                let appFile = "\(prefix)-app.png"
-                let htmlFile = "\(prefix)-html.png"
-                try writePNG(appImage, to: options.outputDirectory.appending(path: appFile))
-                try writePNG(referenceImage, to: options.outputDirectory.appending(path: htmlFile))
-                entries.append(SnapshotEntry(
-                    fixture: name,
-                    theme: theme,
+                // As the app does: local images are inlined, links resolve against the file.
+                let document = renderer.embeddingLocalImages(
+                    in: try renderer.renderDocument(markdown: markdown, title: fixtureURL.lastPathComponent, options: renderOptions),
+                    relativeTo: fixtureURL.absoluteURL
+                )
+                let image = try htmlSnapshotter.snapshot(
+                    html: document.html,
+                    baseURL: fixtureURL.absoluteURL,
                     appearance: appearance,
-                    appFile: appFile,
-                    appEngine: appEngine,
-                    htmlFile: htmlFile,
-                    renderMilliseconds: milliseconds
-                ))
-                print("✓ \(prefix) (\(appEngine), \(milliseconds) ms)")
+                    waitsForMermaid: document.requiresJavaScript
+                )
+                let milliseconds = Int(Date().timeIntervalSince(start) * 1000)
+                try writePNG(image, to: options.outputDirectory.appending(path: file))
+                entries.append(SnapshotEntry(fixture: name, theme: theme, appearance: appearance, file: file, milliseconds: milliseconds))
+                print("✓ \(file) (\(milliseconds) ms)")
             }
         }
     }

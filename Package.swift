@@ -21,7 +21,8 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-markdown.git", from: "0.8.0"),
+        // cmark-gfm, GitHub's CommonMark parser and HTML renderer.
+        .package(url: "https://github.com/swiftlang/swift-cmark.git", from: "0.9.0"),
         // Pinned to 6.2.x: needed for `swift test` with Command Line Tools only (no Xcode);
         // 6.3+ fails to link `_TestingInterop` against those toolchains.
         .package(url: "https://github.com/swiftlang/swift-testing.git", .upToNextMinor(from: "6.2.4"))
@@ -30,7 +31,8 @@ let package = Package(
         .target(
             name: "MarkdownRendererCore",
             dependencies: [
-                .product(name: "Markdown", package: "swift-markdown")
+                .product(name: "cmark-gfm", package: "swift-cmark"),
+                .product(name: "cmark-gfm-extensions", package: "swift-cmark")
             ]
         ),
         .executableTarget(

@@ -28,7 +28,13 @@
 - [x] Add collapsible outline sidebar for heading navigation.
 - [x] Add manual fast mode for large files (5MB+).
 
-## Completed after native engine migration
+## Completed in v0.1.28: WebKit rendering
+
+- [x] Render with cmark-gfm (GitHub's Markdown engine) and show every document in WebKit: app, Quick Look and HTML export.
+- [x] Remove the native attributed-text path; it is superseded by the section below.
+- [x] Visual snapshot gallery and structural tests over `Fixtures/visual/`.
+
+## Completed after native engine migration (superseded in v0.1.28)
 
 - [x] Migración del motor a ruta de renderizado **nativa** (atribuida) como camino principal en app y Quick Look.
 - [x] Mantener fallback HTML/WebView solo para compatibilidad y resiliencia.

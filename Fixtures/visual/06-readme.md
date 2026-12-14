@@ -34,6 +34,10 @@ ejemplo --version
 | `ejemplo init` | Crea la configuración inicial |
 | `ejemplo run --watch` | Ejecuta y vigila cambios |
 
+Imagen local relativa al documento:
+
+![Banner del proyecto](assets/banner.svg)
+
 Imagen local que no existe (debe degradar bien):
 
 ![Captura de pantalla](docs/captura.png)

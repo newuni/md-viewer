@@ -1,14 +1,9 @@
 import Foundation
-import Markdown
-#if canImport(AppKit)
-import AppKit
-#endif
 
 public enum MarkdownRenderError: LocalizedError {
     case invalidFileURL(URL)
     case unreadableFile(URL, Error)
     case unsupportedEncoding(URL)
-    case requiresHTMLPresentation(String)
 
     public var errorDescription: String? {
         switch self {
@@ -18,8 +13,6 @@ public enum MarkdownRenderError: LocalizedError {
             return "Failed to read \(url.lastPathComponent): \(error.localizedDescription)"
         case let .unsupportedEncoding(url):
             return "The file \(url.lastPathComponent) is not valid UTF-8 text."
-        case let .requiresHTMLPresentation(reason):
-            return reason
         }
     }
 }
@@ -114,37 +107,6 @@ public struct RenderedMarkdownDocument: Equatable, Sendable {
     }
 }
 
-#if canImport(AppKit)
-/// `attributedString` is built once and never mutated afterwards, so the
-/// document can be handed from the main thread to any other.
-public struct NativeRenderedMarkdownDocument: @unchecked Sendable {
-    public let attributedString: NSAttributedString
-    public let metadata: MarkdownRenderMetadata
-    public let headings: [HeadingItem]
-
-    public init(
-        attributedString: NSAttributedString,
-        metadata: MarkdownRenderMetadata,
-        headings: [HeadingItem] = []
-    ) {
-        self.attributedString = attributedString
-        self.metadata = metadata
-        self.headings = headings
-    }
-}
-#endif
-
-#if canImport(AppKit)
-/// The first half of a native render: everything that does not need AppKit.
-/// Build it off the main thread with `prepareNativeDocument`, then finish it
-/// on the main thread with `finishNativeDocument`.
-public struct PreparedNativeDocument: Sendable {
-    let rendered: RenderedMarkdownDocument
-    let nativeHTML: String
-    let tableSpacerMarker: String
-}
-#endif
-
 public struct MarkdownRenderer: Sendable {
     private static let searchableShadowElementID = "mdv-search-shadow"
     private static let mermaidOrigin = "https://cdn.jsdelivr.net"
@@ -167,24 +129,26 @@ public struct MarkdownRenderer: Sendable {
     ) throws -> RenderedMarkdownDocument {
         let normalizedOptions = normalizedOptions(for: options)
         let preprocessed = preprocessMarkdown(markdown)
-        let rawHTML = HTMLFormatter.format(preprocessed.bodyMarkdown)
+        let rawHTML = CommonMarkHTML.render(preprocessed.bodyMarkdown)
         let sanitizedHTML = sanitize(html: rawHTML)
         let anchored = addHeadingAnchors(
             html: sanitizedHTML,
             collectTOC: normalizedOptions.tocExtractionEnabled
         )
+        let alertedHTML = GitHubAlerts.apply(to: anchored.html)
+        let tableHTML = keepShortTableCellsOnOneLine(in: alertedHTML)
         let processedCodeBlocks = processCodeBlocks(
-            html: anchored.html,
+            html: tableHTML,
             syntaxHighlightingEnabled: normalizedOptions.syntaxHighlightingEnabled
         )
-        let autolinkedHTML = addAutolinks(to: processedCodeBlocks.html)
+        let bodyHTML = processedCodeBlocks.html
         let metadata = buildMetadata(
-            fromBodyHTML: autolinkedHTML,
+            fromBodyHTML: bodyHTML,
             fallbackTitle: title,
             frontMatter: preprocessed.frontMatter
         )
         let finalHTML = wrapInDocument(
-            bodyHTML: autolinkedHTML,
+            bodyHTML: bodyHTML,
             metadata: metadata,
             options: normalizedOptions,
             includesMermaid: processedCodeBlocks.containsMermaid
@@ -203,97 +167,6 @@ public struct MarkdownRenderer: Sendable {
     ) throws -> String {
         try renderDocument(fileURL: fileURL, options: options).html
     }
-
-#if canImport(AppKit)
-    /// Renders on the calling thread, hopping to the main thread only for the
-    /// AppKit HTML import. Prefer `prepareNativeDocument` + `finishNativeDocument`
-    /// from UI code so the main thread only does the part that needs it.
-    public func renderNativeDocument(
-        markdown: String,
-        title: String = "Markdown Preview",
-        options: MarkdownRenderOptions = MarkdownRenderOptions()
-    ) throws -> NativeRenderedMarkdownDocument {
-        let prepared = try prepareNativeDocument(markdown: markdown, title: title, options: options)
-        if Thread.isMainThread {
-            return try MainActor.assumeIsolated { try finishNativeDocument(prepared) }
-        }
-        return try DispatchQueue.main.sync {
-            try MainActor.assumeIsolated { try finishNativeDocument(prepared) }
-        }
-    }
-
-    /// Parses, sanitizes and highlights the document. Safe to call from any thread.
-    public func prepareNativeDocument(
-        markdown: String,
-        title: String = "Markdown Preview",
-        options: MarkdownRenderOptions = MarkdownRenderOptions()
-    ) throws -> PreparedNativeDocument {
-        let rendered = try renderDocument(markdown: markdown, title: title, options: options)
-        guard !rendered.requiresJavaScript else {
-            throw MarkdownRenderError.requiresHTMLPresentation(
-                "Documents with Mermaid diagrams require HTML rendering."
-            )
-        }
-        let markerID = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        let tableSpacerMarker = "__MDV_NATIVE_TABLE_SPACER_\(markerID)__"
-        let nativeHTML = markNativeTableBreaks(
-            in: stripSearchableShadow(from: rendered.html),
-            marker: tableSpacerMarker
-        )
-        return PreparedNativeDocument(
-            rendered: rendered,
-            nativeHTML: nativeHTML,
-            tableSpacerMarker: tableSpacerMarker
-        )
-    }
-
-    /// Converts a prepared document to an attributed string. AppKit's HTML
-    /// import must run on the main thread.
-    @MainActor
-    public func finishNativeDocument(_ prepared: PreparedNativeDocument) throws -> NativeRenderedMarkdownDocument {
-        let attributed = try NSAttributedString(
-            data: Data(prepared.nativeHTML.utf8),
-            options: [
-                .documentType: NSAttributedString.DocumentType.html,
-                .characterEncoding: String.Encoding.utf8.rawValue
-            ],
-            documentAttributes: nil
-        )
-        let tableSpacedAttributed = addSpacingAfterNativeTables(
-            in: attributed,
-            marker: prepared.tableSpacerMarker
-        )
-        let initialHeadingOffsets = assignCharacterOffsets(
-            for: prepared.rendered.headings,
-            in: tableSpacedAttributed.string
-        )
-        let spacedAttributed = addSpacingBeforeHeadings(
-            in: tableSpacedAttributed,
-            headingOffsets: initialHeadingOffsets
-        )
-        let headingsWithOffsets = assignCharacterOffsets(
-            for: prepared.rendered.headings,
-            in: spacedAttributed.string
-        )
-        return NativeRenderedMarkdownDocument(
-            attributedString: spacedAttributed,
-            metadata: prepared.rendered.metadata,
-            headings: headingsWithOffsets
-        )
-    }
-
-    public func renderNativeDocument(
-        fileURL: URL,
-        options: MarkdownRenderOptions = MarkdownRenderOptions()
-    ) throws -> NativeRenderedMarkdownDocument {
-        let markdown = try loadMarkdown(from: fileURL)
-        return try renderNativeDocument(
-            markdown: markdown,
-            title: fileURL.lastPathComponent,
-            options: options
-        )
-    }
-#endif
 
     public func renderDocument(
         fileURL: URL,
@@ -437,7 +310,7 @@ public struct MarkdownRenderer: Sendable {
 
         let output = NSMutableString(string: html)
         var offset = 0
-        var slugCounts: [String: Int] = [:]
+        var slugs = HeadingSlugger()
         var headings: [HeadingItem] = []
 
         for match in matches {
@@ -472,13 +345,10 @@ public struct MarkdownRenderer: Sendable {
             let replacement: String?
             if let existingID {
                 anchor = existingID
+                slugs.reserve(existingID)
                 replacement = nil
             } else {
-                let baseSlug = slugifyHeading(plainText)
-                let count = (slugCounts[baseSlug] ?? 0) + 1
-                slugCounts[baseSlug] = count
-
-                let uniqueSlug = count == 1 ? baseSlug : "\(baseSlug)-\(count)"
+                let uniqueSlug = slugs.slug(for: plainText)
                 anchor = uniqueSlug
                 replacement = "<h\(level)\(attributes) id=\"\(uniqueSlug)\">\(innerHTML)</h\(level)>"
             }
@@ -498,6 +368,42 @@ public struct MarkdownRenderer: Sendable {
         }
 
         return (output as String, headings)
+    }
+
+    /// Short cells (dates, amounts, names) never wrap mid-value: a wide table
+    /// scrolls sideways instead of printing "2026-" over "01-10".
+    private func keepShortTableCellsOnOneLine(in html: String) -> String {
+        guard html.contains("<td") || html.contains("<th"),
+              let regex = try? NSRegularExpression(
+                pattern: #"<(td|th)(\s[^>]*)?>([\s\S]*?)</\1>"#,
+                options: [.caseInsensitive]
+              ) else {
+            return html
+        }
+
+        let output = NSMutableString(string: html)
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: output.length))
+        for match in matches.reversed() {
+            let attributesRange = match.range(at: 2)
+            let attributes = attributesRange.location == NSNotFound ? "" : output.substring(with: attributesRange)
+            guard !attributes.lowercased().contains("class=") else {
+                continue
+            }
+            let text = output.substring(with: match.range(at: 3))
+                .replacing(pattern: #"<[^>]+>"#, with: "")
+                .decodeBasicHTMLEntities()
+                .collapsingWhitespace()
+            guard !text.isEmpty, text.count <= 24 else {
+                continue
+            }
+            let tag = output.substring(with: match.range(at: 1))
+            let openingTagRange = NSRange(
+                location: match.range.location,
+                length: 1 + match.range(at: 1).length + (attributesRange.location == NSNotFound ? 0 : attributesRange.length) + 1
+            )
+            output.replaceCharacters(in: openingTagRange, with: "<\(tag)\(attributes) class=\"mdv-nowrap\">")
+        }
+        return output as String
     }
 
     private func processCodeBlocks(
@@ -540,10 +446,11 @@ public struct MarkdownRenderer: Sendable {
             let replacement: String
             if language == "mermaid" {
                 containsMermaid = true
-                replacement = "<pre class=\"mermaid\">\(codeHTML)</pre>"
+                // Not "mermaid": Mermaid's own start-on-load would render those with its default config.
+                replacement = "<pre class=\"mdv-mermaid\">\(codeHTML)</pre>"
             } else {
                 let renderedCode = syntaxHighlightingEnabled
-                    ? highlightCodeHTML(codeHTML, language: language)
+                    ? SyntaxHighlighter.highlight(escapedCode: codeHTML, language: language)
                     : codeHTML
                 let classAttribute = classString.isEmpty ? "" : " class=\"\(classString)\""
                 replacement = "<pre><code\(classAttribute)>\(renderedCode)</code></pre>"
@@ -560,244 +467,11 @@ public struct MarkdownRenderer: Sendable {
         return (output as String, containsMermaid)
     }
 
-    private func addAutolinks(to html: String) -> String {
-        var result = ""
-        var index = html.startIndex
-        var protectedDepthByTag: [String: Int] = [:]
-
-        while index < html.endIndex {
-            if html[index] == "<" {
-                guard let tagEnd = html[index...].firstIndex(of: ">") else {
-                    result.append(contentsOf: html[index...])
-                    break
-                }
-
-                let tagText = String(html[index...tagEnd])
-                result += tagText
-                updateProtectedTagDepths(withTag: tagText, depths: &protectedDepthByTag)
-                index = html.index(after: tagEnd)
-                continue
-            }
-
-            let textEnd = html[index...].firstIndex(of: "<") ?? html.endIndex
-            let textChunk = String(html[index..<textEnd])
-
-            if isInsideProtectedTag(protectedDepthByTag) {
-                result += textChunk
-            } else {
-                result += linkifyPlainURLs(in: textChunk)
-            }
-            index = textEnd
-        }
-
-        return result
-    }
-
-    private func isInsideProtectedTag(_ depths: [String: Int]) -> Bool {
-        (depths["code"] ?? 0) > 0 || (depths["pre"] ?? 0) > 0 || (depths["a"] ?? 0) > 0
-    }
-
-    private func updateProtectedTagDepths(withTag tagText: String, depths: inout [String: Int]) {
-        guard tagText.hasPrefix("<"), tagText.hasSuffix(">") else {
-            return
-        }
-
-        let core = tagText.dropFirst().dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !core.isEmpty else {
-            return
-        }
-        guard !core.hasPrefix("!") && !core.hasPrefix("?") else {
-            return
-        }
-
-        var isClosing = false
-        var nameStart = core.startIndex
-        if core.hasPrefix("/") {
-            isClosing = true
-            nameStart = core.index(after: core.startIndex)
-        }
-
-        let nameEnd = core[nameStart...].firstIndex(where: { $0.isWhitespace || $0 == "/" }) ?? core.endIndex
-        let tagName = core[nameStart..<nameEnd].lowercased()
-        guard tagName == "code" || tagName == "pre" || tagName == "a" else {
-            return
-        }
-
-        let isSelfClosing = core.hasSuffix("/")
-        if isSelfClosing {
-            return
-        }
-
-        if isClosing {
-            let current = depths[tagName] ?? 0
-            depths[tagName] = max(0, current - 1)
-        } else {
-            depths[tagName] = (depths[tagName] ?? 0) + 1
-        }
-    }
-
-    private func linkifyPlainURLs(in text: String) -> String {
-        guard let regex = try? NSRegularExpression(
-            pattern: #"(?i)\bhttps?://[^\s<]+"#
-        ) else {
-            return text
-        }
-
-        let nsText = text as NSString
-        let range = NSRange(location: 0, length: nsText.length)
-        let matches = regex.matches(in: text, options: [], range: range)
-        guard !matches.isEmpty else {
-            return text
-        }
-
-        var output = text
-        for match in matches.reversed() {
-            let rawURL = nsText.substring(with: match.range)
-            let split = splitURLAndTrailingPunctuation(rawURL)
-            guard !split.url.isEmpty else {
-                continue
-            }
-
-            let linked = "<a href=\"\(split.url)\">\(split.url)</a>\(split.trailing)"
-            let outputRange = Range(match.range, in: output)!
-            output.replaceSubrange(outputRange, with: linked)
-        }
-        return output
-    }
-
-    private func splitURLAndTrailingPunctuation(_ input: String) -> (url: String, trailing: String) {
-        let trailingCharset = CharacterSet(charactersIn: ".,;:!?)]}")
-        var trimmed = input
-        var trailing = ""
-
-        while let last = trimmed.unicodeScalars.last, trailingCharset.contains(last) {
-            trailing = String(last) + trailing
-            trimmed.removeLast()
-        }
-
-        return (trimmed, trailing)
-    }
-
     private func codeLanguage(fromClass classString: String) -> String? {
         guard let match = classString.firstMatch(pattern: #"language-([a-zA-Z0-9_+-]+)"#) else {
             return nil
         }
         return match.lowercased()
-    }
-
-    private func highlightCodeHTML(_ codeHTML: String, language: String?) -> String {
-        guard let language, !language.isEmpty else {
-            return codeHTML
-        }
-
-        var working = codeHTML
-        var placeholders: [String: String] = [:]
-
-        func stash(pattern: String, tokenClass: String, options: NSRegularExpression.Options = []) {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else {
-                return
-            }
-
-            let fullRange = NSRange(location: 0, length: (working as NSString).length)
-            let matches = regex.matches(in: working, options: [], range: fullRange)
-
-            for match in matches.reversed() {
-                let nsWorking = working as NSString
-                let rawToken = nsWorking.substring(with: match.range)
-                var lettersOnly = UUID().uuidString.lowercased().filter { $0.isLetter }
-                if lettersOnly.isEmpty {
-                    lettersOnly = "mdvtoken"
-                }
-                var placeholder = "__MDV_TOKEN_\(lettersOnly)__"
-                while placeholders[placeholder] != nil {
-                    placeholder.append("x")
-                }
-                placeholders[placeholder] = "<span class=\"\(tokenClass)\">\(rawToken)</span>"
-                working = nsWorking.replacingCharacters(in: match.range, with: placeholder)
-            }
-        }
-
-        let lineCommentPattern: String
-        switch language {
-        case "swift", "javascript", "js", "typescript", "ts", "java", "c", "cpp", "rust", "go", "kotlin":
-            lineCommentPattern = #"//[^\n\r]*"#
-            stash(pattern: #"/\*[\s\S]*?\*/"#, tokenClass: "tok-comment")
-        case "python", "py", "ruby", "rb", "yaml", "yml", "shell", "bash", "zsh", "sh", "toml":
-            lineCommentPattern = #"#[^\n\r]*"#
-        case "sql":
-            lineCommentPattern = #"--[^\n\r]*"#
-        default:
-            lineCommentPattern = ""
-        }
-
-        if !lineCommentPattern.isEmpty {
-            stash(pattern: lineCommentPattern, tokenClass: "tok-comment")
-        }
-
-        stash(pattern: #"\"([^\"\\]|\\.)*\""#, tokenClass: "tok-string")
-        stash(pattern: #"'([^'\\]|\\.)*'"#, tokenClass: "tok-string")
-        stash(pattern: #"`([^`\\]|\\.)*`"#, tokenClass: "tok-string")
-
-        let keywords = keywordsForLanguage(language)
-        if !keywords.isEmpty {
-            let keywordPattern = #"(?<![A-Za-z0-9_])("# + keywords.joined(separator: "|") + #")(?![A-Za-z0-9_])"#
-            working = working.replacing(
-                pattern: keywordPattern,
-                with: #"<span class="tok-keyword">$1</span>"#,
-                options: language == "sql" ? [.caseInsensitive] : []
-            )
-        }
-
-        let literalPattern = #"(?<![A-Za-z0-9_])(true|false|null|nil|None|True|False)(?![A-Za-z0-9_])"#
-        working = working.replacing(
-            pattern: literalPattern,
-            with: #"<span class="tok-literal">$1</span>"#
-        )
-
-        working = working.replacing(
-            pattern: #"(?<![A-Za-z0-9_])([0-9]+(?:\.[0-9]+)?)(?![A-Za-z0-9_])"#,
-            with: #"<span class="tok-number">$1</span>"#
-        )
-
-        for (placeholder, tokenHTML) in placeholders {
-            working = working.replacingOccurrences(of: placeholder, with: tokenHTML)
-        }
-
-        return working
-    }
-
-    private func keywordsForLanguage(_ language: String) -> [String] {
-        switch language {
-        case "swift":
-            return [
-                "let", "var", "func", "if", "else", "guard", "return", "struct", "class", "enum", "protocol",
-                "extension", "import", "for", "while", "switch", "case", "default", "break", "continue",
-                "do", "try", "catch", "throw", "in", "public", "private", "fileprivate", "internal", "open",
-                "static", "where", "defer", "async", "await"
-            ]
-        case "javascript", "js", "typescript", "ts":
-            return [
-                "const", "let", "var", "function", "if", "else", "return", "class", "new", "import", "export",
-                "from", "async", "await", "try", "catch", "throw", "switch", "case", "default", "break",
-                "continue", "for", "while"
-            ]
-        case "python", "py":
-            return [
-                "def", "class", "if", "elif", "else", "return", "import", "from", "as", "for", "while",
-                "try", "except", "finally", "with", "lambda", "pass", "break", "continue"
-            ]
-        case "shell", "bash", "zsh", "sh":
-            return ["if", "then", "else", "fi", "for", "do", "done", "case", "esac", "function", "in"]
-        case "sql":
-            return [
-                "select", "from", "where", "join", "left", "right", "inner", "outer", "group", "by", "order",
-                "having", "insert", "into", "update", "delete", "values", "limit", "offset", "and", "or", "as"
-            ]
-        case "json":
-            return []
-        default:
-            return []
-        }
     }
 
     private func buildMetadata(
@@ -885,17 +559,6 @@ public struct MarkdownRenderer: Sendable {
             .map(\.key)
     }
 
-    private func slugifyHeading(_ heading: String) -> String {
-        let normalized = heading
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
-            .lowercased()
-
-        var slug = normalized.replacing(pattern: #"[^a-z0-9]+"#, with: "-")
-        slug = slug.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        return slug.isEmpty ? "section" : slug
-    }
-
     private func wrapInDocument(
         bodyHTML: String,
         metadata: MarkdownRenderMetadata,
@@ -905,31 +568,14 @@ public struct MarkdownRenderer: Sendable {
         let escapedTitle = escapeHTML(metadata.title)
         let escapedDescription = escapeHTML(metadata.description)
         let escapedKeywords = escapeHTML(metadata.keywords.joined(separator: ", "))
-        let palette = paletteCSS(theme: options.theme)
 
-        let rootScheme: String = {
-            switch options.appearance {
-            case .light: return "light"
-            case .dark: return "dark"
-            case .system: return "light dark"
-            }
-        }()
+        let rootClass: String
+        switch options.appearance {
+        case .light: rootClass = " class=\"theme-light\""
+        case .dark: rootClass = " class=\"theme-dark\""
+        case .system: rootClass = ""
+        }
 
-        let darkClass = options.appearance == .dark ? "theme-dark" : ""
-        let lightClass = options.appearance == .light ? "theme-light" : ""
-        let bodyClass = [darkClass, lightClass].filter { !$0.isEmpty }.joined(separator: " ")
-        let bodyClassAttribute = bodyClass.isEmpty ? "" : " class=\"\(bodyClass)\""
-        let mermaidStyles = includesMermaid ? """
-                pre.mermaid {
-                    white-space: pre-wrap;
-                }
-                .mermaid svg {
-                    display: block;
-                    max-width: 100%;
-                    height: auto;
-                    margin: 0 auto;
-                }
-        """ : ""
         // Only the renderer's own script may run: Markdown content cannot guess the nonce.
         let scriptNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let contentSecurityPolicy = Self.contentSecurityPolicy(
@@ -937,33 +583,13 @@ public struct MarkdownRenderer: Sendable {
         )
         let mermaidScript = includesMermaid ? """
             <script type="module" nonce="\(scriptNonce)">
-                import mermaid from "\(Self.mermaidModuleURL)";
-
-                const prefersDark = window.matchMedia('(prefers-color-scheme: dark)');
-                const isDark = document.body.classList.contains('theme-dark')
-                    || (!document.body.classList.contains('theme-light') && prefersDark.matches);
-
-                mermaid.initialize({
-                    startOnLoad: false,
-                    securityLevel: 'strict',
-                    theme: isDark ? 'dark' : 'default'
-                });
-
-                try {
-                    await mermaid.run({ querySelector: '.mermaid' });
-                } catch (error) {
-                    console.error('MDViewer Mermaid render failed', error);
-                }
-
-                if (window.__mdvNotifyActiveHeading) {
-                    window.__mdvNotifyActiveHeading();
-                }
+            \(DocumentStyle.mermaidInitializer(moduleURL: Self.mermaidModuleURL))
             </script>
         """ : ""
 
         return """
         <!doctype html>
-        <html lang="en">
+        <html lang="en"\(rootClass)>
         <head>
             <meta charset="utf-8">
             <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy)">
@@ -972,108 +598,13 @@ public struct MarkdownRenderer: Sendable {
             <meta name="description" content="\(escapedDescription)">
             <meta name="keywords" content="\(escapedKeywords)">
             <style>
-                :root {
-                    color-scheme: \(rootScheme);
-                    --body-font-size: \(max(12, options.bodyFontSize))px;
-                    --code-font-size: \(max(11, options.codeFontSize))px;
-                    \(palette.light)
-                }
-                @media (prefers-color-scheme: dark) {
-                    :root {
-                        \(palette.dark)
-                    }
-                }
-                body.theme-dark {
-                    \(palette.dark)
-                }
-                body.theme-light {
-                    \(palette.light)
-                }
-                html, body {
-                    margin: 0;
-                    padding: 0;
-                    background: var(--bg);
-                    color: var(--text);
-                    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-                    line-height: 1.55;
-                    font-size: var(--body-font-size);
-                }
-                body {
-                    max-width: 980px;
-                    margin: 0 auto;
-                    padding: 20px;
-                    box-sizing: border-box;
-                }
-                h1, h2, h3, h4, h5, h6 {
-                    line-height: 1.25;
-                    margin-top: 1.2em;
-                    margin-bottom: 0.45em;
-                }
-                h1:first-child, h2:first-child, h3:first-child, h4:first-child, h5:first-child, h6:first-child {
-                    margin-top: 0;
-                }
-                p, ul, ol, pre, table, blockquote {
-                    margin-top: 0;
-                    margin-bottom: 1em;
-                }
-                a {
-                    color: var(--link);
-                    text-decoration: none;
-                }
-                a:hover {
-                    text-decoration: underline;
-                }
-                code {
-                    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-                    font-size: var(--code-font-size);
-                    background: var(--code-bg);
-                    border-radius: 6px;
-                    padding: 0.15em 0.35em;
-                }
-                pre {
-                    background: var(--code-bg);
-                    border: 1px solid var(--border);
-                    border-radius: 8px;
-                    padding: 12px;
-                    overflow-x: auto;
-                }
-                pre code {
-                    background: transparent;
-                    padding: 0;
-                }
-                .tok-comment { color: var(--tok-comment); }
-                .tok-string { color: var(--tok-string); }
-                .tok-number { color: var(--tok-number); }
-                .tok-keyword { color: var(--tok-keyword); font-weight: 600; }
-                .tok-literal { color: var(--tok-literal); font-weight: 600; }
-                table {
-                    width: 100%;
-                    border-collapse: collapse;
-                }
-                th, td {
-                    border: 1px solid var(--border);
-                    padding: 8px;
-                    text-align: left;
-                }
-                th {
-                    background: color-mix(in srgb, var(--code-bg) 75%, transparent);
-                }
-                blockquote {
-                    border-left: 3px solid var(--border);
-                    padding-left: 12px;
-                    color: var(--muted);
-                }
-                img {
-                    max-width: 100%;
-                    height: auto;
-                }
-        \(mermaidStyles)
+        \(DocumentStyle.css(options: options, includesMermaid: includesMermaid))
             </style>
         \(mermaidScript)
         </head>
-        <body\(bodyClassAttribute)>
+        <body>
         \(bodyHTML)
-        <div id="\(Self.searchableShadowElementID)" style="position:absolute;left:-99999px;top:auto;width:1px;height:1px;overflow:hidden;" aria-hidden="true">\(escapeHTML(metadata.searchableText))</div>
+        <div id="\(Self.searchableShadowElementID)" hidden>\(escapeHTML(metadata.searchableText))</div>
         </body>
         </html>
         """
@@ -1089,39 +620,14 @@ public struct MarkdownRenderer: Sendable {
             "script-src \(scriptSource)",
             "connect-src \(connectSource)",
             "style-src 'unsafe-inline'",
-            "img-src * data: blob:",
-            "media-src * data: blob:",
+            "img-src * data: blob: file:",
+            "media-src * data: blob: file:",
             "font-src data:",
             "object-src 'none'",
             "frame-src 'none'",
             "base-uri 'none'",
             "form-action 'none'"
         ].joined(separator: "; ")
-    }
-
-    private func paletteCSS(theme: MarkdownTheme) -> (light: String, dark: String) {
-        switch theme {
-        case .system:
-            return (
-                light: "--bg:#f8f8f8;--text:#202124;--muted:#5f6368;--code-bg:#eceff1;--border:#dadce0;--link:#0b57d0;--tok-comment:#6a737d;--tok-string:#0b6e4f;--tok-number:#8a3ffc;--tok-keyword:#b42318;--tok-literal:#9f1853;",
-                dark: "--bg:#111315;--text:#e8eaed;--muted:#9aa0a6;--code-bg:#1f2327;--border:#303134;--link:#8ab4f8;--tok-comment:#8b949e;--tok-string:#7ee787;--tok-number:#d2a8ff;--tok-keyword:#ff7b72;--tok-literal:#f2cc60;"
-            )
-        case .github:
-            return (
-                light: "--bg:#ffffff;--text:#1f2328;--muted:#57606a;--code-bg:#f6f8fa;--border:#d0d7de;--link:#0969da;--tok-comment:#6e7781;--tok-string:#0a3069;--tok-number:#0550ae;--tok-keyword:#cf222e;--tok-literal:#8250df;",
-                dark: "--bg:#0d1117;--text:#e6edf3;--muted:#8b949e;--code-bg:#161b22;--border:#30363d;--link:#58a6ff;--tok-comment:#8b949e;--tok-string:#a5d6ff;--tok-number:#79c0ff;--tok-keyword:#ff7b72;--tok-literal:#d2a8ff;"
-            )
-        case .solarized:
-            return (
-                light: "--bg:#fdf6e3;--text:#586e75;--muted:#657b83;--code-bg:#eee8d5;--border:#93a1a1;--link:#268bd2;--tok-comment:#93a1a1;--tok-string:#2aa198;--tok-number:#d33682;--tok-keyword:#859900;--tok-literal:#b58900;",
-                dark: "--bg:#002b36;--text:#93a1a1;--muted:#839496;--code-bg:#073642;--border:#586e75;--link:#268bd2;--tok-comment:#586e75;--tok-string:#2aa198;--tok-number:#d33682;--tok-keyword:#859900;--tok-literal:#b58900;"
-            )
-        case .dracula:
-            return (
-                light: "--bg:#f8f8f2;--text:#282a36;--muted:#6272a4;--code-bg:#ececf5;--border:#d4d7e1;--link:#6272a4;--tok-comment:#6c7693;--tok-string:#0f7b42;--tok-number:#8c43ff;--tok-keyword:#9d2abf;--tok-literal:#b46a00;",
-                dark: "--bg:#282a36;--text:#f8f8f2;--muted:#bd93f9;--code-bg:#343746;--border:#44475a;--link:#8be9fd;--tok-comment:#6272a4;--tok-string:#50fa7b;--tok-number:#bd93f9;--tok-keyword:#ff79c6;--tok-literal:#ffb86c;"
-            )
-        }
     }
 
     private func escapeHTML(_ value: String) -> String {
@@ -1133,169 +639,6 @@ public struct MarkdownRenderer: Sendable {
             .replacingOccurrences(of: "'", with: "&#39;")
     }
 
-#if canImport(AppKit)
-    private func stripSearchableShadow(from html: String) -> String {
-        html.replacing(
-            pattern: #"<div\s+id="mdv-search-shadow"[^>]*>[\s\S]*?</div>"#,
-            with: "",
-            options: [.caseInsensitive]
-        )
-    }
-
-    private func markNativeTableBreaks(in html: String, marker: String) -> String {
-        html.replacing(
-            pattern: #"</table>"#,
-            with: "</table><span>\(marker)</span>",
-            options: [.caseInsensitive]
-        )
-    }
-
-    private func addSpacingAfterNativeTables(
-        in attributed: NSAttributedString,
-        marker: String
-    ) -> NSAttributedString {
-        guard attributed.length > 0 else {
-            return attributed
-        }
-
-        let mutable = NSMutableAttributedString(attributedString: attributed)
-
-        while true {
-            let text = mutable.string as NSString
-            let markerRange = text.range(of: marker)
-            guard markerRange.location != NSNotFound else {
-                break
-            }
-
-            let existingBreaks = newlineCount(before: markerRange.location, in: text)
-            let neededBreaks = max(0, 2 - existingBreaks)
-            let attributes = attributesForSpacer(in: mutable, at: markerRange.location)
-            let spacer = NSAttributedString(
-                string: String(repeating: "\n", count: neededBreaks),
-                attributes: attributes
-            )
-            mutable.replaceCharacters(in: markerRange, with: spacer)
-        }
-
-        return mutable
-    }
-
-    private func addSpacingBeforeHeadings(
-        in attributed: NSAttributedString,
-        headingOffsets: [HeadingItem]
-    ) -> NSAttributedString {
-        guard !headingOffsets.isEmpty, attributed.length > 0 else {
-            return attributed
-        }
-
-        let mutable = NSMutableAttributedString(attributedString: attributed)
-        var inserted = 0
-
-        for heading in headingOffsets {
-            guard let originalOffset = heading.characterOffset else {
-                continue
-            }
-
-            let location = originalOffset + inserted
-            guard location > 0, location <= mutable.length else {
-                continue
-            }
-
-            let text = mutable.string as NSString
-            let existingBreaks = newlineCount(before: location, in: text)
-            let neededBreaks = max(0, 2 - existingBreaks)
-            guard neededBreaks > 0 else {
-                continue
-            }
-
-            let attributes = attributesForSpacer(in: mutable, at: location)
-            let spacer = NSAttributedString(
-                string: String(repeating: "\n", count: neededBreaks),
-                attributes: attributes
-            )
-            mutable.insert(spacer, at: location)
-            inserted += neededBreaks
-        }
-
-        return mutable
-    }
-
-    private func attributesForSpacer(
-        in attributed: NSAttributedString,
-        at location: Int
-    ) -> [NSAttributedString.Key: Any] {
-        if location > 0 {
-            return attributed.attributes(at: location - 1, effectiveRange: nil)
-        }
-
-        if attributed.length > 0 {
-            return attributed.attributes(at: 0, effectiveRange: nil)
-        }
-
-        return [:]
-    }
-
-    private func newlineCount(before location: Int, in text: NSString) -> Int {
-        guard location > 0 else {
-            return 0
-        }
-
-        var cursor = location - 1
-        var breaks = 0
-
-        while cursor >= 0 {
-            let codeUnit = text.character(at: cursor)
-            if codeUnit == 10 || codeUnit == 13 {
-                breaks += 1
-                cursor -= 1
-                continue
-            }
-            break
-        }
-
-        return breaks
-    }
-
-    private func assignCharacterOffsets(for headings: [HeadingItem], in plainText: String) -> [HeadingItem] {
-        guard !headings.isEmpty, !plainText.isEmpty else {
-            return headings
-        }
-
-        let nsText = plainText as NSString
-        var cursor = 0
-        var output: [HeadingItem] = []
-        output.reserveCapacity(headings.count)
-
-        for heading in headings {
-            let searchRange = NSRange(location: cursor, length: max(0, nsText.length - cursor))
-            var found = nsText.range(
-                of: heading.text,
-                options: [],
-                range: searchRange
-            )
-
-            if found.location == NSNotFound {
-                found = nsText.range(of: heading.text)
-            }
-
-            let offset = found.location == NSNotFound ? nil : found.location
-            if let offset {
-                cursor = max(cursor, offset + max(1, found.length))
-            }
-
-            output.append(
-                HeadingItem(
-                    level: heading.level,
-                    text: heading.text,
-                    anchor: heading.anchor,
-                    characterOffset: offset
-                )
-            )
-        }
-
-        return output
-    }
-#endif
 }
 
 private extension String {

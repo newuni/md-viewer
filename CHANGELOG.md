@@ -4,13 +4,32 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Documents are now rendered by cmark-gfm, the parser and HTML renderer behind GitHub's Markdown, and shown in WebKit everywhere: the app, Quick Look and HTML export look the same. The native attributed-text view is gone, along with the problems the visual review found in it: inverted colours in dark mode, missing rules, quote borders and checkboxes, unpadded code blocks, misaligned tables and lines without a reading width.
+- New stylesheet: 48rem reading width, GitHub-like spacing and heading rules, padded code blocks, striped tables with column alignment, styled checkboxes, `<details>`, `<kbd>` and footnotes. The System theme uses Apple's text colours and Xcode's syntax colours; Dracula's light variant is Alucard.
+- Heading anchors follow GitHub's rules: accents are kept (`#instalación`) and repeated headings get `-1`, `-2`.
+- Syntax highlighting is a single-pass scanner that escapes everything it writes, with many more languages (JSON, YAML, TOML, Rust, Go, Kotlin/Java, C family, Ruby, PHP, CSS, HTML/XML, Dockerfile, diff).
+- Mermaid diagrams take their colours from the page, so they follow the theme and dark mode.
+- Find uses WebKit's own find, with its match indicator. Re-rendering a document (saving it, changing theme or size) keeps the reading position.
+- `swift-markdown` is replaced by a direct dependency on `swift-cmark`.
+
 ### Added
 
-- `swift run md-viewer-snapshots` renders the documents in `Fixtures/visual/` the way the app shows them and writes PNG snapshots plus a side-by-side gallery to `artifacts/visual/`.
-- Structural tests over the same fixtures. Rendering gaps found in the review (unescaped `<…>` in code, headings without inline formatting, tight lists spaced as paragraphs, accent-less heading slugs, GitHub alerts, dropped task checkboxes) are recorded as known issues.
+- GitHub alerts: `> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` and `[!CAUTION]` become titled callouts.
+- Footnotes.
+- Local images referenced by the document are inlined, so they show in the app, in Quick Look (when the extension can read them) and in exported HTML.
+- Links to other Markdown files open them in MDViewer; links to other local files reveal them in Finder instead of opening them.
+- `swift run md-viewer-snapshots` renders the documents in `Fixtures/visual/` the way the app shows them and writes PNG snapshots plus a light/dark gallery to `artifacts/visual/`.
+- Structural tests over the same fixtures: every code line survives, no Markdown syntax is left on screen and every in-page link reaches its heading.
 
 ### Fixed
 
+- Code and text with `<…>` (generics, TypeScript types) no longer vanish: text is escaped.
+- Headings keep inline code, bold and links.
+- Tight lists are no longer spaced like paragraphs, and task checkboxes sit on the same line as their text.
+- Short table cells (dates, amounts) no longer break mid-value; wide tables scroll sideways.
+- The first Mermaid diagram of a page no longer ignores the theme in WebKit.
 - The `md-viewer` CLI no longer links swift-testing.
 
 ## [0.1.27] - 2026-12-13

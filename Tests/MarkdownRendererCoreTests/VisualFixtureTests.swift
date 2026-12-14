@@ -1,15 +1,11 @@
 import Foundation
 import Testing
 @testable import MarkdownRendererCore
-#if canImport(AppKit)
-import AppKit
-#endif
 
 /// Structural checks over `Fixtures/visual`, the documents that
 /// `swift run md-viewer-snapshots` renders into a gallery for visual review.
-///
-/// Rendering gaps found in that review are wrapped in `withKnownIssue`: when one
-/// gets fixed its test fails until the wrapper is removed, so the fix stays locked in.
+/// They guard what the screenshots showed broken before the renderer moved
+/// to cmark-gfm's HTML: lost code, raw syntax on screen and dead links.
 struct VisualFixtureTests {
     static let fixturesDirectory = URL(filePath: #filePath)
         .deletingLastPathComponent()
@@ -54,93 +50,88 @@ struct VisualFixtureTests {
         return lines
     }
 
+    /// What a reader sees: the body without tags, with entities decoded.
+    private func visibleText(of html: String) -> String {
+        let body = html.components(separatedBy: "<body>").last ?? html
+        return body
+            .replacingOccurrences(of: #"<div id="mdv-search-shadow"[\s\S]*?</div>"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&amp;", with: "&")
+    }
+
     @Test
     func fixturesArePresent() {
         #expect(Self.fixtureNames.count >= 8)
     }
 
-#if canImport(AppKit)
     @Test(arguments: VisualFixtureTests.fixtureNames)
-    func fixtureRendersInBothEngines(name: String) throws {
-        let markdown = try fixture(name)
-        let html = try renderer.renderDocument(markdown: markdown, title: name)
-        #expect(!html.headings.isEmpty)
-        guard !html.requiresJavaScript else { return } // Mermaid documents use the web view.
+    func headingsHaveUniqueAnchorsThatInPageLinksReach(name: String) throws {
+        let document = try renderer.renderDocument(markdown: try fixture(name), title: name)
+        let anchors = document.headings.map(\.anchor)
+        #expect(!anchors.isEmpty)
+        #expect(Set(anchors).count == anchors.count, "Repeated anchors: \(anchors)")
 
-        let native = try renderer.renderNativeDocument(markdown: markdown, title: name)
-        #expect(native.headings.map(\.anchor) == html.headings.map(\.anchor))
-        for heading in native.headings {
-            let offset = try #require(heading.characterOffset, "No offset for \(heading.anchor)")
-            #expect(offset < native.attributedString.length)
+        let ids = Set(matches(of: #"\sid="([^"]+)""#, in: document.html))
+        for link in matches(of: ##"href="#([^"]+)""##, in: document.html) {
+            let target = link.removingPercentEncoding ?? link
+            #expect(ids.contains(target), "Link #\(link) has no target in \(name)")
         }
     }
 
     @Test(arguments: VisualFixtureTests.fixtureNames)
     func codeBlocksKeepEveryLine(name: String) throws {
         let markdown = try fixture(name)
-        guard try !renderer.renderDocument(markdown: markdown, title: name).requiresJavaScript else { return }
+        let text = visibleText(of: try renderer.render(markdown: markdown, title: name))
+        for line in codeLines(in: markdown) {
+            #expect(text.contains(line), "Missing code line in \(name): \(line)")
+        }
+    }
 
-        let text = try renderer.renderNativeDocument(markdown: markdown, title: name)
-            .attributedString.string
-            .replacingOccurrences(of: "\u{00a0}", with: " ")
-        withKnownIssue("Code with <…> loses text: HTMLFormatter does not escape it") {
-            for line in codeLines(in: markdown) {
-                #expect(text.contains(line), "Missing code line: \(line)")
-            }
-        } when: {
-            name == "03-code"
+    @Test(arguments: VisualFixtureTests.fixtureNames)
+    func noMarkdownSyntaxIsLeftOnScreen(name: String) throws {
+        let text = visibleText(of: try renderer.render(markdown: try fixture(name), title: name))
+        for marker in ["[!NOTE]", "[!TIP]", "[!IMPORTANT]", "[!WARNING]", "[!CAUTION]", "- [ ]", "- [x]", "](#"] {
+            #expect(!text.contains(marker), "\(name) shows \(marker)")
         }
     }
 
     @Test
-    func taskListCheckboxesSurviveNativeImport() throws {
-        let native = try renderer.renderNativeDocument(markdown: "- [x] Hecho\n- [ ] Pendiente\n")
-        withKnownIssue("NSAttributedString's HTML import drops <input> checkboxes") {
-            #expect(native.attributedString.string.contains("☑"))
-            #expect(native.attributedString.string.contains("☐"))
-        }
+    func taskListsRenderCheckboxesInline() throws {
+        let html = try renderer.render(markdown: try fixture("02-lists"))
+        #expect(html.contains(#"<li><input type="checkbox" checked="" disabled="" /> Configurar el proyecto</li>"#))
+        #expect(html.contains(#"<li><input type="checkbox" disabled="" /> Publicar la release</li>"#))
     }
-#endif
 
     @Test
-    func escapesAngleBracketsInCodeAndText() throws {
-        let html = try renderer.render(markdown: "Usa `Vec<String>` así.\n\n```ts\nlet x: Promise<User | null>\n```\n")
-        withKnownIssue("HTMLFormatter emits text and code unescaped, so <User> becomes a tag") {
-            #expect(html.contains("Vec&lt;String&gt;"))
-            #expect(html.contains("&lt;User"))
+    func everyAlertKindIsRecognised() throws {
+        let html = try renderer.render(markdown: try fixture("05-quotes"))
+        for kind in ["note", "tip", "important", "warning", "caution"] {
+            #expect(html.contains("markdown-alert-\(kind)\""), "No \(kind) alert")
         }
     }
 
     @Test
-    func headingsKeepInlineFormatting() throws {
-        let html = try renderer.render(markdown: "## Usa `render()` con **cuidado**\n")
-        withKnownIssue("HTMLFormatter writes headings as plain text, backticks included") {
-            #expect(html.contains("<code>render()</code>"))
-            #expect(html.contains("<strong>cuidado</strong>"))
-        }
+    func readmeTableOfContentsTargetsAccentedHeadings() throws {
+        let document = try renderer.renderDocument(markdown: try fixture("06-readme"))
+        #expect(document.headings.map(\.anchor).contains("instalación"))
+        #expect(document.headings.map(\.anchor).contains("configuración"))
     }
 
     @Test
-    func tightListItemsAreNotParagraphs() throws {
-        let html = try renderer.render(markdown: "- Uno\n- Dos\n")
-        withKnownIssue("HTMLFormatter wraps every list item in <p>, so tight lists look loose") {
-            #expect(html.contains("<li>Uno</li>"))
-        }
+    func readmeLocalImageIsEmbedded() throws {
+        let url = Self.fixturesDirectory.appending(path: "06-readme.md")
+        let document = renderer.embeddingLocalImages(in: try renderer.renderDocument(fileURL: url), relativeTo: url)
+        #expect(document.html.contains(#"src="data:image/svg+xml;base64,"#))
+        #expect(document.html.contains(#"src="docs/captura.png""#))
     }
 
-    @Test
-    func headingSlugsMatchGitHub() throws {
-        let document = try renderer.renderDocument(markdown: "## Instalación rápida\n")
-        withKnownIssue("Slugs drop accents, so README links written for GitHub miss") {
-            #expect(document.headings.first?.anchor == "instalación-rápida")
-        }
-    }
-
-    @Test
-    func githubAlertsAreRecognised() throws {
-        let html = try renderer.render(markdown: "> [!WARNING]\n> Cuidado.\n")
-        withKnownIssue("GitHub alerts render as a plain quote showing the [!WARNING] marker") {
-            #expect(!html.contains("[!WARNING]"))
-        }
+    private func matches(of pattern: String, in text: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.matches(in: text, range: range).map { (text as NSString).substring(with: $0.range(at: 1)) }
     }
 }

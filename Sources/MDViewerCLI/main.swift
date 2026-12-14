@@ -45,9 +45,10 @@ struct MDViewerCLI {
         let inputURL = resolvePath(args[1])
         let outputURL = resolvePath(args[outputFlagIndex + 1])
 
+        // Self-contained: local images travel inside the exported file.
         let renderer = MarkdownRenderer()
-        let html = try renderer.render(fileURL: inputURL)
-        try html.write(to: outputURL, atomically: true, encoding: .utf8)
+        let document = renderer.embeddingLocalImages(in: try renderer.renderDocument(fileURL: inputURL), relativeTo: inputURL)
+        try document.html.write(to: outputURL, atomically: true, encoding: .utf8)
 
         print("Exported HTML to \(outputURL.path)")
     }

@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.28] - 2026-12-14
+
 ### Changed
 
 - Documents are now rendered by cmark-gfm, the parser and HTML renderer behind GitHub's Markdown, and shown in WebKit everywhere: the app, Quick Look and HTML export look the same. The native attributed-text view is gone, along with the problems the visual review found in it: inverted colours in dark mode, missing rules, quote borders and checkboxes, unpadded code blocks, misaligned tables and lines without a reading width.

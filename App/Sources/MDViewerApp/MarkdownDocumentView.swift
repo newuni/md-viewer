@@ -12,6 +12,9 @@ private enum RenderTier: String {
 }
 
 private enum PaletteAction: String, CaseIterable, Identifiable {
+    case showRendered
+    case showMarkup
+    case showSource
     case toggleTOC
     case cycleTheme
     case toggleFastMode
@@ -24,6 +27,9 @@ private enum PaletteAction: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .showRendered: return "Show Preview"
+        case .showMarkup: return "Show Markup"
+        case .showSource: return "Show Source"
         case .toggleTOC: return "Toggle Outline"
         case .cycleTheme: return "Switch Theme"
         case .toggleFastMode: return "Toggle Fast Mode"
@@ -36,6 +42,8 @@ private enum PaletteAction: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
+        case .showRendered, .showMarkup, .showSource:
+            return Self.viewMode(for: self)?.symbol ?? "doc"
         case .toggleTOC: return "list.bullet.indent"
         case .cycleTheme: return "paintbrush"
         case .toggleFastMode: return "bolt"
@@ -43,6 +51,45 @@ private enum PaletteAction: String, CaseIterable, Identifiable {
         case .exportHTML: return "doc.badge.arrow.up"
         case .toggleReadingMode: return "text.justify"
         case .pastePreview: return "doc.on.clipboard"
+        }
+    }
+
+    static func viewMode(for action: PaletteAction) -> MarkdownViewMode? {
+        switch action {
+        case .showRendered: return .rendered
+        case .showMarkup: return .markup
+        case .showSource: return .source
+        default: return nil
+        }
+    }
+}
+
+private extension MarkdownViewMode {
+    var title: String {
+        switch self {
+        case .rendered: return "Preview"
+        case .markup: return "Markup"
+        case .source: return "Source"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .rendered: return "doc.richtext"
+        case .markup: return "textformat"
+        case .source: return "chevron.left.forwardslash.chevron.right"
+        }
+    }
+
+    var helpText: String {
+        "\(title) (⌘\(shortcut.character))"
+    }
+
+    var shortcut: KeyEquivalent {
+        switch self {
+        case .rendered: return "1"
+        case .markup: return "2"
+        case .source: return "3"
         }
     }
 }
@@ -84,6 +131,9 @@ struct MarkdownDocumentView: View {
     @State private var tier: RenderTier = .small
     @State private var fastModeOverride: Bool?
 
+    /// Per window: Preview, Markup (Markdown with its markers visible) or Source.
+    @SceneStorage("mdviewer.viewMode") private var viewModeRaw = MarkdownViewMode.rendered.rawValue
+
     @AppStorage("mdviewer.theme") private var selectedThemeRaw = MarkdownTheme.system.rawValue
     @AppStorage("mdviewer.appearance") private var selectedAppearanceRaw = MarkdownAppearance.system.rawValue
     @AppStorage("mdviewer.bodyFontSize") private var bodyFontSize = 16
@@ -118,6 +168,7 @@ struct MarkdownDocumentView: View {
         }
         .task(id: RenderTaskKey(
             text: effectiveMarkdownText,
+            viewMode: viewModeRaw,
             fastMode: isFastModeEnabled,
             theme: selectedThemeRaw,
             appearance: selectedAppearanceRaw,
@@ -137,6 +188,17 @@ struct MarkdownDocumentView: View {
         .toolbar {
             if !isReadingMode {
                 ToolbarItemGroup(placement: .automatic) {
+                    Picker("View", selection: $viewModeRaw) {
+                        ForEach(MarkdownViewMode.allCases, id: \.self) { mode in
+                            Label(mode.title, systemImage: mode.symbol)
+                                .labelStyle(.iconOnly)
+                                .help(mode.helpText)
+                                .tag(mode.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .help("Preview, Markdown markup or source")
+
                     Menu {
                         Picker("Theme", selection: $selectedThemeRaw) {
                             Text("System").tag(MarkdownTheme.system.rawValue)
@@ -228,6 +290,10 @@ struct MarkdownDocumentView: View {
         MarkdownTheme(rawValue: selectedThemeRaw) ?? .system
     }
 
+    private var viewMode: MarkdownViewMode {
+        MarkdownViewMode(rawValue: viewModeRaw) ?? .rendered
+    }
+
     private var selectedAppearance: MarkdownAppearance {
         MarkdownAppearance(rawValue: selectedAppearanceRaw) ?? .system
     }
@@ -262,6 +328,11 @@ struct MarkdownDocumentView: View {
                 isReadingMode.toggle()
             }
             .keyboardShortcut("r", modifiers: [.command, .control])
+
+            ForEach(MarkdownViewMode.allCases, id: \.self) { mode in
+                Button(mode.title) { viewModeRaw = mode.rawValue }
+                    .keyboardShortcut(mode.shortcut, modifiers: [.command])
+            }
 
             Button("Zoom In") { adjustTypography(delta: 1) }
                 .keyboardShortcut("=", modifiers: [.command])
@@ -510,7 +581,8 @@ struct MarkdownDocumentView: View {
             theme: selectedTheme,
             appearance: selectedAppearance,
             bodyFontSize: bodyFontSize,
-            codeFontSize: codeFontSize
+            codeFontSize: codeFontSize,
+            viewMode: viewMode
         )
     }
 
@@ -652,6 +724,10 @@ struct MarkdownDocumentView: View {
 
     private func runPaletteAction(_ action: PaletteAction) {
         switch action {
+        case .showRendered, .showMarkup, .showSource:
+            if let mode = PaletteAction.viewMode(for: action) {
+                viewModeRaw = mode.rawValue
+            }
         case .toggleTOC:
             isTOCVisible.toggle()
         case .cycleTheme:
@@ -748,6 +824,7 @@ struct MarkdownDocumentView: View {
 
 private struct RenderTaskKey: Hashable {
     let text: String
+    let viewMode: String
     let fastMode: Bool
     let theme: String
     let appearance: String

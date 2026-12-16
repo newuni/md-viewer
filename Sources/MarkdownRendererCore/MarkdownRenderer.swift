@@ -44,6 +44,14 @@ public enum MarkdownAppearance: String, Equatable, Sendable {
     case dark
 }
 
+/// How a document is shown: rendered, as Markdown with its markup styled
+/// but visible, or as plain source with line numbers.
+public enum MarkdownViewMode: String, CaseIterable, Equatable, Sendable {
+    case rendered
+    case markup
+    case source
+}
+
 public struct MarkdownRenderOptions: Equatable, Sendable {
     public var syntaxHighlightingEnabled: Bool
     public var tocExtractionEnabled: Bool
@@ -52,6 +60,7 @@ public struct MarkdownRenderOptions: Equatable, Sendable {
     public var appearance: MarkdownAppearance
     public var bodyFontSize: Int
     public var codeFontSize: Int
+    public var viewMode: MarkdownViewMode
 
     public init(
         syntaxHighlightingEnabled: Bool = true,
@@ -60,7 +69,8 @@ public struct MarkdownRenderOptions: Equatable, Sendable {
         theme: MarkdownTheme = .system,
         appearance: MarkdownAppearance = .system,
         bodyFontSize: Int = 16,
-        codeFontSize: Int = 14
+        codeFontSize: Int = 14,
+        viewMode: MarkdownViewMode = .rendered
     ) {
         self.syntaxHighlightingEnabled = syntaxHighlightingEnabled
         self.tocExtractionEnabled = tocExtractionEnabled
@@ -69,6 +79,7 @@ public struct MarkdownRenderOptions: Equatable, Sendable {
         self.appearance = appearance
         self.bodyFontSize = bodyFontSize
         self.codeFontSize = codeFontSize
+        self.viewMode = viewMode
     }
 }
 
@@ -128,6 +139,9 @@ public struct MarkdownRenderer: Sendable {
         options: MarkdownRenderOptions = MarkdownRenderOptions()
     ) throws -> RenderedMarkdownDocument {
         let normalizedOptions = normalizedOptions(for: options)
+        if normalizedOptions.viewMode != .rendered {
+            return renderLineView(markdown: markdown, title: title, options: normalizedOptions)
+        }
         let preprocessed = preprocessMarkdown(markdown)
         let rawHTML = CommonMarkHTML.render(preprocessed.bodyMarkdown)
         let sanitizedHTML = sanitize(html: rawHTML)
@@ -210,11 +224,12 @@ public struct MarkdownRenderer: Sendable {
             theme: options.theme,
             appearance: options.appearance,
             bodyFontSize: options.bodyFontSize,
-            codeFontSize: options.codeFontSize
+            codeFontSize: options.codeFontSize,
+            viewMode: options.viewMode
         )
     }
 
-    private func preprocessMarkdown(_ markdown: String) -> (bodyMarkdown: String, frontMatter: [String: String]) {
+    func preprocessMarkdown(_ markdown: String) -> (bodyMarkdown: String, frontMatter: [String: String]) {
         let lines = markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard let firstLine = lines.first else {
             return (markdown, [:])
@@ -292,11 +307,11 @@ public struct MarkdownRenderer: Sendable {
         return result
     }
 
-    private func sanitize(html: String) -> String {
+    func sanitize(html: String) -> String {
         HTMLSanitizer.sanitize(html)
     }
 
-    private func addHeadingAnchors(html: String, collectTOC: Bool) -> (html: String, headings: [HeadingItem]) {
+    func addHeadingAnchors(html: String, collectTOC: Bool) -> (html: String, headings: [HeadingItem]) {
         guard let regex = try? NSRegularExpression(
             pattern: #"<h([1-6])([^>]*)>([\s\S]*?)</h\1>"#,
             options: [.caseInsensitive]
@@ -474,7 +489,7 @@ public struct MarkdownRenderer: Sendable {
         return match.lowercased()
     }
 
-    private func buildMetadata(
+    func buildMetadata(
         fromBodyHTML bodyHTML: String,
         fallbackTitle: String,
         frontMatter: [String: String]
@@ -559,11 +574,12 @@ public struct MarkdownRenderer: Sendable {
             .map(\.key)
     }
 
-    private func wrapInDocument(
+    func wrapInDocument(
         bodyHTML: String,
         metadata: MarkdownRenderMetadata,
         options: MarkdownRenderOptions,
-        includesMermaid: Bool
+        includesMermaid: Bool,
+        bodyClass: String? = nil
     ) -> String {
         let escapedTitle = escapeHTML(metadata.title)
         let escapedDescription = escapeHTML(metadata.description)
@@ -602,7 +618,7 @@ public struct MarkdownRenderer: Sendable {
             </style>
         \(mermaidScript)
         </head>
-        <body>
+        <body\(bodyClass.map { " class=\"\($0)\"" } ?? "")>
         \(bodyHTML)
         <div id="\(Self.searchableShadowElementID)" hidden>\(escapeHTML(metadata.searchableText))</div>
         </body>
@@ -630,7 +646,7 @@ public struct MarkdownRenderer: Sendable {
         ].joined(separator: "; ")
     }
 
-    private func escapeHTML(_ value: String) -> String {
+    func escapeHTML(_ value: String) -> String {
         value
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")

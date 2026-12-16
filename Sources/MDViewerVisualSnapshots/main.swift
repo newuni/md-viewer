@@ -10,6 +10,7 @@ import WebKit
 //   swift run md-viewer-snapshots [--fixtures Fixtures/visual] [--out artifacts/visual]
 //                                 [--width 1000] [--themes system,github]
 //                                 [--appearances light,dark] [--only 03-code]
+//                                 [--modes rendered,markup,source]
 //
 // Pages are rendered with the "system" appearance, as the app does by
 // default: light or dark comes from the window, through prefers-color-scheme.
@@ -20,6 +21,7 @@ struct SnapshotOptions {
     var width: CGFloat = 1000
     var themes: [MarkdownTheme] = [.system]
     var appearances: [MarkdownAppearance] = [.light, .dark]
+    var modes: [MarkdownViewMode] = [.rendered]
     var only: Set<String> = []
 
     static func parse(_ arguments: [String]) throws -> SnapshotOptions {
@@ -46,6 +48,11 @@ struct SnapshotOptions {
                         throw SnapshotError.usage("Appearance must be light or dark, got \($0)")
                     }
                     return appearance
+                }
+            case "--modes":
+                options.modes = try value.split(separator: ",").map {
+                    guard let mode = MarkdownViewMode(rawValue: String($0)) else { throw SnapshotError.usage("Unknown mode \($0)") }
+                    return mode
                 }
             case "--only":
                 options.only = Set(value.split(separator: ",").map(String.init))
@@ -201,8 +208,13 @@ final class HTMLSnapshotter: NSObject, WKNavigationDelegate {
 struct SnapshotEntry {
     let fixture: String
     let theme: MarkdownTheme
+    let mode: MarkdownViewMode
     let appearance: MarkdownAppearance
     let file: String
+
+    var rowTitle: String {
+        mode == .rendered ? theme.rawValue : "\(theme.rawValue) · \(mode.rawValue)"
+    }
     let milliseconds: Int
 }
 
@@ -223,9 +235,9 @@ func galleryHTML(entries: [SnapshotEntry], width: CGFloat) -> String {
     let fixtures = Array(Set(entries.map(\.fixture))).sorted()
     let sections = fixtures.map { fixture -> String in
         let items = entries.filter { $0.fixture == fixture }
-        let themes = items.map(\.theme.rawValue).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        let rows = themes.map { theme -> String in
-            let figures = items.filter { $0.theme.rawValue == theme }.map { entry in
+        let rowTitles = items.map(\.rowTitle).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let rows = rowTitles.map { theme -> String in
+            let figures = items.filter { $0.rowTitle == theme }.map { entry in
                 """
                 <figure><figcaption>\(entry.appearance.rawValue) <small>\(entry.milliseconds) ms</small></figcaption><a href="\(entry.file)"><img src="\(entry.file)" loading="lazy"></a></figure>
                 """
@@ -289,10 +301,12 @@ func runSnapshots() throws {
         let markdown = try String(contentsOf: fixtureURL, encoding: .utf8)
 
         for theme in options.themes {
+            for mode in options.modes {
             for appearance in options.appearances {
                 // As the app does by default: the page follows the window's appearance.
-                let renderOptions = MarkdownRenderOptions(theme: theme, appearance: .system)
-                let file = "\(name)-\(theme.rawValue)-\(appearance.rawValue).png"
+                let renderOptions = MarkdownRenderOptions(theme: theme, appearance: .system, viewMode: mode)
+                let modeSuffix = mode == .rendered ? "" : "-\(mode.rawValue)"
+                let file = "\(name)\(modeSuffix)-\(theme.rawValue)-\(appearance.rawValue).png"
                 let start = Date()
                 // As the app does: local images are inlined, links resolve against the file.
                 let document = renderer.embeddingLocalImages(
@@ -307,8 +321,9 @@ func runSnapshots() throws {
                 )
                 let milliseconds = Int(Date().timeIntervalSince(start) * 1000)
                 try writePNG(image, to: options.outputDirectory.appending(path: file))
-                entries.append(SnapshotEntry(fixture: name, theme: theme, appearance: appearance, file: file, milliseconds: milliseconds))
+                entries.append(SnapshotEntry(fixture: name, theme: theme, mode: mode, appearance: appearance, file: file, milliseconds: milliseconds))
                 print("✓ \(file) (\(milliseconds) ms)")
+            }
             }
         }
     }

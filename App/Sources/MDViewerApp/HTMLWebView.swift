@@ -98,8 +98,9 @@ struct HTMLWebView: NSViewRepresentable {
         private var lastScrollRequestID: UUID?
         private var pendingSearchRequest: SearchRequest?
         private var pendingScrollRequest: ScrollRequest?
-        /// Where the reader was before a re-render (file saved, theme or size changed).
-        private var restoreScrollY: Double?
+        /// Where the reader was before a re-render (file saved, theme, size or
+        /// view changed), as JSON from `captureReadingPosition`.
+        private var restoreReadingPosition: String?
         private var loadGeneration = 0
 
         init(onSearchResult: @escaping (Bool) -> Void, onActiveHeadingChange: @escaping (String?) -> Void) {
@@ -117,17 +118,17 @@ struct HTMLWebView: NSViewRepresentable {
 
             guard let webView else { return }
             guard sameDocument else {
-                restoreScrollY = nil
+                restoreReadingPosition = nil
                 isPageLoaded = false
                 webView.loadHTMLString(html, baseURL: documentURL)
                 return
             }
 
             // Keep the reading position when the same document is rendered again.
-            webView.evaluateJavaScript("window.scrollY", in: nil, in: .defaultClient) { [weak self] result in
+            webView.evaluateJavaScript(Self.captureReadingPosition, in: nil, in: .defaultClient) { [weak self] result in
                 guard let self, generation == self.loadGeneration, let webView = self.webView else { return }
-                if case let .success(value) = result, let scrollY = (value as? NSNumber)?.doubleValue {
-                    self.restoreScrollY = scrollY
+                if case let .success(value) = result, let position = value as? String {
+                    self.restoreReadingPosition = position
                 }
                 self.isPageLoaded = false
                 webView.loadHTMLString(self.lastHTML, baseURL: self.documentURL)
@@ -211,9 +212,9 @@ struct HTMLWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isPageLoaded = true
-            if let restoreScrollY {
-                self.restoreScrollY = nil
-                webView.evaluateJavaScript("window.scrollTo(0, \(restoreScrollY));", in: nil, in: .defaultClient) { _ in }
+            if let restoreReadingPosition {
+                self.restoreReadingPosition = nil
+                webView.evaluateJavaScript(Self.restoreReadingPositionScript(restoreReadingPosition), in: nil, in: .defaultClient) { _ in }
             }
             installScrollSync(on: webView)
             applyPendingCommands()
@@ -226,6 +227,75 @@ struct HTMLWebView: NSViewRepresentable {
             } else {
                 onActiveHeadingChange(nil)
             }
+        }
+
+        // MARK: Reading position
+
+        /// The reading position in terms every view shares: the source line at
+        /// the top (Markup and Source show one element per line), and the
+        /// heading above plus how far into its section the reader is. Pixel
+        /// offsets alone would not survive a change of view or font size.
+        private static let captureReadingPosition = """
+        (() => {
+            const y = window.scrollY;
+            const height = document.documentElement.scrollHeight;
+            const top = (element) => element.getBoundingClientRect().top + window.scrollY;
+            const state = { page: y / Math.max(1, height - window.innerHeight) };
+
+            const lines = document.querySelectorAll('body.mdv-lines > .l');
+            if (lines.length) {
+                let low = 0, high = lines.length - 1;
+                while (low < high) {
+                    const middle = (low + high) >> 1;
+                    if (lines[middle].getBoundingClientRect().bottom + window.scrollY <= y) low = middle + 1;
+                    else high = middle;
+                }
+                const box = lines[low].getBoundingClientRect();
+                state.line = low;
+                state.lineFraction = box.height > 0 ? Math.min(1, Math.max(0, (y - top(lines[low])) / box.height)) : 0;
+            }
+
+            const headings = Array.from(document.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]'));
+            let index = -1;
+            for (let k = 0; k < headings.length; k++) {
+                if (top(headings[k]) <= y + 1) index = k;
+                else break;
+            }
+            const start = index >= 0 ? top(headings[index]) : 0;
+            const end = index + 1 < headings.length ? top(headings[index + 1]) : height;
+            state.anchor = index >= 0 ? headings[index].id : null;
+            state.sectionFraction = end > start ? (y - start) / (end - start) : 0;
+            return JSON.stringify(state);
+        })();
+        """
+
+        private static func restoreReadingPositionScript(_ position: String) -> String {
+            """
+            ((state) => {
+                const height = document.documentElement.scrollHeight;
+                const top = (element) => element.getBoundingClientRect().top + window.scrollY;
+                let y = null;
+
+                const lines = document.querySelectorAll('body.mdv-lines > .l');
+                if (lines.length && typeof state.line === 'number') {
+                    const line = lines[Math.min(state.line, lines.length - 1)];
+                    y = top(line) + state.lineFraction * line.getBoundingClientRect().height;
+                } else if ('anchor' in state) {
+                    const headings = Array.from(document.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]'));
+                    const heading = state.anchor ? document.getElementById(state.anchor) : null;
+                    if (!state.anchor || heading) {
+                        const start = heading ? top(heading) : 0;
+                        const next = headings[heading ? headings.indexOf(heading) + 1 : 0];
+                        const end = next ? top(next) : height;
+                        y = start + state.sectionFraction * (end - start);
+                    }
+                }
+                if (y === null) {
+                    y = state.page * Math.max(0, height - window.innerHeight);
+                }
+                window.scrollTo(0, y);
+            })(\(position));
+            """
         }
 
         // MARK: Commands

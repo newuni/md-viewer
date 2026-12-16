@@ -375,12 +375,143 @@ enum DocumentStyle {
         [data-footnote-ref]::before { content: "["; }
         [data-footnote-ref]::after { content: "]"; }
         \(includesMermaid ? mermaidCSS : "")
+        \(lineViewCSS(for: options.viewMode))
         @media print {
             body { max-width: none; padding: 0; }
             pre, table, img, .markdown-alert { break-inside: avoid; }
         }
         """
     }
+
+    /// The Markup and Source views: one element per line of the file.
+    private static func lineViewCSS(for mode: MarkdownViewMode) -> String {
+        switch mode {
+        case .rendered: return ""
+        case .markup: return lineCSS + markupCSS
+        case .source: return lineCSS + sourceCSS
+        }
+    }
+
+    private static let lineCSS = """
+        body.mdv-lines > .l {
+            margin: 0;
+            padding: 0;
+            border: 0;
+            min-height: 1lh;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            tab-size: 4;
+        }
+        body.mdv-lines .m { color: var(--muted); font-weight: 400; font-style: normal; }
+        body.mdv-lines .m.tk.done { color: var(--link); }
+        body.mdv-lines .cd { font-family: var(--font-mono); }
+        body.mdv-lines .cd .m { color: inherit; opacity: 0.6; }
+        body.mdv-lines .a, body.mdv-lines .fn { color: var(--link); }
+        body.mdv-lines .u { color: var(--muted); }
+        body.mdv-lines .ht { color: var(--tok-meta); }
+        body.mdv-lines strong { font-weight: 650; }
+        body.mdv-lines .al { font-weight: 600; }
+        body.mdv-lines .al-note { color: var(--alert-note); }
+        body.mdv-lines .al-tip { color: var(--alert-tip); }
+        body.mdv-lines .al-important { color: var(--alert-important); }
+        body.mdv-lines .al-warning { color: var(--alert-warning); }
+        body.mdv-lines .al-caution { color: var(--alert-caution); }
+    """
+
+    /// Reads like the rendered page: proportional text and heading sizes,
+    /// code and tables in a fixed font, markers dimmed.
+    private static let markupCSS = """
+        body.mdv-markup > h1.l, body.mdv-markup > h2.l, body.mdv-markup > h3.l,
+        body.mdv-markup > h4.l, body.mdv-markup > h5.l, body.mdv-markup > h6.l {
+            font-weight: 600;
+            line-height: 1.3;
+            scroll-margin-top: 1rem;
+        }
+        body.mdv-markup > h1.l { font-size: 2em; letter-spacing: -0.01em; }
+        body.mdv-markup > h2.l { font-size: 1.5em; }
+        body.mdv-markup > h3.l { font-size: 1.25em; }
+        body.mdv-markup > h4.l { font-size: 1em; }
+        body.mdv-markup > h5.l { font-size: 0.875em; }
+        body.mdv-markup > h6.l { font-size: 0.85em; color: var(--muted); }
+        body.mdv-markup > .l.q { color: var(--muted); }
+        body.mdv-markup .cd {
+            font-size: calc(var(--code-scale) * 1em);
+            padding: 0.1em 0.3em;
+            border-radius: 5px;
+            background: var(--inline-code-bg);
+        }
+        body.mdv-markup > .l.c, body.mdv-markup > .l.fm,
+        body.mdv-markup > .l.t, body.mdv-markup > .l.x {
+            font-family: var(--font-mono);
+            font-size: var(--code-font-size);
+            line-height: 1.5;
+        }
+        body.mdv-markup > .l.c, body.mdv-markup > .l.fm {
+            padding: 0 1rem;
+            background: var(--code-bg);
+        }
+        body.mdv-markup > .l.c.b0, body.mdv-markup > .l.fm.b0 {
+            padding-top: 0.6rem;
+            border-radius: 8px 8px 0 0;
+        }
+        body.mdv-markup > .l.c.b1, body.mdv-markup > .l.fm.b1 {
+            padding-bottom: 0.6rem;
+            border-radius: 0 0 8px 8px;
+        }
+        body.mdv-markup > .l.c.b0.b1, body.mdv-markup > .l.fm.b0.b1 { border-radius: 8px; }
+        body.mdv-markup > .l.cf .inf { color: var(--muted); }
+        body.mdv-markup > .l.t.th { font-weight: 600; }
+        body.mdv-markup .img { display: block; margin: 0.35rem 0 0.6rem; line-height: 0; }
+        body.mdv-markup .img img {
+            display: inline-block;
+            vertical-align: middle;
+            max-width: 100%;
+            max-height: 22rem;
+            margin: 0 0.5rem 0.25rem 0;
+            border-radius: 6px;
+        }
+    """
+
+    /// The file as text: fixed font, line numbers, syntax colours.
+    private static let sourceCSS = """
+        body.mdv-source {
+            max-width: none;
+            padding: 1.25rem 1.5rem 3rem 0;
+            font-family: var(--font-mono);
+            font-size: var(--code-font-size);
+            line-height: 1.55;
+            counter-reset: mdv-line;
+        }
+        body.mdv-source > .l {
+            position: relative;
+            padding-left: 5em;
+            font: inherit;
+            color: inherit;
+            scroll-margin-top: 1rem;
+        }
+        body.mdv-source > .l::before {
+            counter-increment: mdv-line;
+            content: counter(mdv-line);
+            position: absolute;
+            left: 0;
+            width: 3.75em;
+            text-align: right;
+            color: var(--muted);
+            opacity: 0.55;
+            font-weight: 400;
+            font-style: normal;
+            font-variant-numeric: tabular-nums;
+        }
+        body.mdv-source > h1.l, body.mdv-source > h2.l, body.mdv-source > h3.l,
+        body.mdv-source > h4.l, body.mdv-source > h5.l, body.mdv-source > h6.l {
+            color: var(--tok-keyword);
+            font-weight: 600;
+        }
+        body.mdv-source .cd { color: var(--tok-string); }
+        body.mdv-source > .l.q { color: var(--tok-comment); }
+        body.mdv-source > .l.cf .inf { color: var(--tok-type); }
+        body.mdv-source > .l.t.th { font-weight: 600; }
+    """
 
     private static let mermaidCSS = """
         pre.mdv-mermaid { white-space: pre-wrap; }

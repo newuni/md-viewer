@@ -45,9 +45,17 @@ struct MDViewerCLI {
         let inputURL = resolvePath(args[1])
         let outputURL = resolvePath(args[outputFlagIndex + 1])
 
+        var options = MarkdownRenderOptions()
+        if let viewFlagIndex = args.firstIndex(of: "--view") {
+            guard viewFlagIndex + 1 < args.count, let mode = MarkdownViewMode(rawValue: args[viewFlagIndex + 1]) else {
+                throw NSError(domain: "md-viewer", code: 5, userInfo: [NSLocalizedDescriptionKey: "--view takes rendered, markup or source."])
+            }
+            options.viewMode = mode
+        }
+
         // Self-contained: local images travel inside the exported file.
         let renderer = MarkdownRenderer()
-        let document = renderer.embeddingLocalImages(in: try renderer.renderDocument(fileURL: inputURL), relativeTo: inputURL)
+        let document = renderer.embeddingLocalImages(in: try renderer.renderDocument(fileURL: inputURL, options: options), relativeTo: inputURL)
         try document.html.write(to: outputURL, atomically: true, encoding: .utf8)
 
         print("Exported HTML to \(outputURL.path)")
@@ -83,7 +91,7 @@ struct MDViewerCLI {
     md-viewer usage
 
       md-viewer <input.md>
-      md-viewer --export-html <input.md> -o <output.html>
+      md-viewer --export-html <input.md> -o <output.html> [--view rendered|markup|source]
       md-viewer --help
     """
 }

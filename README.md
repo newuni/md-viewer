@@ -13,6 +13,7 @@ macOS preview support for `.md` files is inconsistent across tools and workflows
 ## Features
 
 - GitHub-grade rendering: cmark-gfm (the parser behind GitHub's Markdown) produces the HTML, shown in WebKit with a careful stylesheet in the app, Quick Look and HTML export alike.
+- Three views per window, from the toolbar or `Cmd+1` / `Cmd+2` / `Cmd+3`: **Preview** (rendered), **Markup** (the Markdown text with headings, emphasis, code and links styled but their markers visible, images previewed below their markup) and **Source** (the file as text, with line numbers and syntax colours). Switching keeps your place, and the outline, find and heading links work in all three.
 - Theme + appearance + typography controls (System/GitHub/Solarized/Dracula, Light/Dark/System, body/code sizes).
 - Render `.md` and `.markdown` files with app-level viewing.
 - Quick Look extension (`space` in Finder) for Markdown previews.
@@ -28,7 +29,7 @@ macOS preview support for `.md` files is inconsistent across tools and workflows
 - Find-in-document (`Cmd+F`) with next/previous navigation and case-sensitive toggle.
 - Collapsible outline sidebar for heading navigation (`h1`-`h4`) with active-section sync while you scroll.
 - Copy-link action for headings directly from the outline context menu.
-- Command Palette (`Cmd+K`) for quick actions (outline/theme/fast mode/open/export/reading mode/paste preview).
+- Command Palette (`Cmd+K`) for quick actions (views/outline/theme/fast mode/open/export/reading mode/paste preview).
 - Ultra-clean Reading Mode (`Ctrl+Cmd+R`) with centered text and hidden chrome.
 - Quick paste-preview (`Cmd+Shift+V`) to open Markdown from clipboard without creating a file.
 - Typography zoom shortcuts (`Cmd+=`, `Cmd+-`, `Cmd+0`).
@@ -80,7 +81,7 @@ swift run md-viewer-snapshots
 open artifacts/visual/index.html
 ```
 
-The gallery shows each fixture in light and dark as MDViewer displays it: a WKWebView loading the page with the document's own URL as base, local images inlined. Options: `--only 03-code,04-tables`, `--themes system,github,solarized,dracula`, `--appearances light,dark`, `--width 1000`. It needs a logged-in macOS session (it draws offscreen windows). `swift test` runs structural checks over the same fixtures: every code line survives, no Markdown syntax is left on screen and every in-page link has a target.
+The gallery shows each fixture in light and dark as MDViewer displays it: a WKWebView loading the page with the document's own URL as base, local images inlined. Options: `--only 03-code,04-tables`, `--themes system,github,solarized,dracula`, `--appearances light,dark`, `--modes rendered,markup,source`, `--width 1000`. It needs a logged-in macOS session (it draws offscreen windows). `swift test` runs structural checks over the same fixtures: every code line survives, no Markdown syntax is left on screen, every in-page link has a target, and the Markup and Source views show every line of the file verbatim.
 
 ## CLI usage
 
@@ -88,6 +89,7 @@ The gallery shows each fixture in light and dark as MDViewer displays it: a WKWe
 swift run md-viewer --help
 swift run md-viewer README.md                                 # open in MDViewer
 swift run md-viewer --export-html README.md -o README.html    # self-contained HTML, local images inlined
+swift run md-viewer --export-html README.md -o README.html --view source   # or markup
 ```
 
 ## Installation from releases

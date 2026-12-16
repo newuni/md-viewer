@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Markup and Source views next to the rendered Preview, per window, from a toolbar control, `Cmd+1` / `Cmd+2` / `Cmd+3` or the Command Palette. Markup shows the Markdown text with its structure styled and its markers dimmed: heading sizes, bold and italic, code spans and blocks with syntax colours, links, list and quote markers, alert labels, tables in a fixed font, and image previews under their markup. Source shows the file in a fixed font with line numbers and syntax colours. Both keep every character of the file, copy as the original text (blank lines included) and never run the document's HTML.
+- Switching views, changing the font size or re-rendering keeps the reading position: by source line between Markup and Source, by heading section otherwise. The outline, find, heading links and HTML export work in every view.
+- `md-viewer --export-html … --view markup|source` and `md-viewer-snapshots --modes rendered,markup,source`.
+
 ## [0.1.28] - 2026-12-14
 
 ### Changed

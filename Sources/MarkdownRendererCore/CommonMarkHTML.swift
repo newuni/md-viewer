@@ -16,11 +16,28 @@ enum CommonMarkHTML {
         | CMARK_OPT_TABLE_PREFER_STYLE_ATTRIBUTES
         | CMARK_OPT_VALIDATE_UTF8
 
-    static func render(_ markdown: String) -> String {
+    /// With `sourcePositions`, block elements carry `data-sourcepos="line:col-line:col"`.
+    static func render(_ markdown: String, sourcePositions: Bool = false) -> String {
+        let renderOptions = sourcePositions ? options | CMARK_OPT_SOURCEPOS : options
+        return withDocument(markdown) { document, extensions in
+            guard let html = cmark_render_html(document, renderOptions, extensions) else {
+                return ""
+            }
+            defer { free(html) }
+            return String(cString: html)
+        } ?? ""
+    }
+
+    /// Parses `markdown` and hands the document tree to `body`; the tree is
+    /// freed when `body` returns.
+    static func withDocument<T>(
+        _ markdown: String,
+        _ body: (UnsafeMutablePointer<cmark_node>, UnsafeMutablePointer<cmark_llist>?) -> T
+    ) -> T? {
         cmark_gfm_core_extensions_ensure_registered()
 
         guard let parser = cmark_parser_new(options) else {
-            return ""
+            return nil
         }
         defer { cmark_parser_free(parser) }
 
@@ -32,14 +49,9 @@ enum CommonMarkHTML {
 
         cmark_parser_feed(parser, markdown, markdown.utf8.count)
         guard let document = cmark_parser_finish(parser) else {
-            return ""
+            return nil
         }
         defer { cmark_node_free(document) }
-
-        guard let html = cmark_render_html(document, options, cmark_parser_get_syntax_extensions(parser)) else {
-            return ""
-        }
-        defer { free(html) }
-        return String(cString: html)
+        return body(document, cmark_parser_get_syntax_extensions(parser))
     }
 }
